@@ -9,6 +9,7 @@ Use the guides below to set up the app, connect your library tools, and understa
 - [Installation](installation.md)
 - [Directory and Volume Setup](configuration.md)
 - [Environment Variables](environment-variables.md)
+- [Using Postgres](postgres.md) (experimental)
 
 ## Core Guides
 

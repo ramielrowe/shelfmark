@@ -45,7 +45,7 @@ These environment variables are used at startup before the settings system loads
 | Variable | Description | Type | Default |
 |----------|-------------|------|---------|
 | `CONFIG_DIR` | Directory for storing configuration files and plugin settings. | string (path) | `/config` |
-| `DATABASE_URL` | Experimental. Keep users, requests and download history in this Postgres database (15 or newer) instead of SQLite, e.g. postgresql://user:password@host:5432/shelfmark. Percent-encode special characters in the password. Shelfmark creates its tables but not the database. Data already in SQLite is not copied. CONFIG_DIR is still needed for settings. | string | `unset (SQLite in CONFIG_DIR)` |
+| `DATABASE_URL` | Experimental. Keep users, requests and download history in this Postgres database (15 or newer) instead of SQLite, e.g. postgresql://user:password@host:5432/shelfmark. Percent-encode special characters in the password. Shelfmark creates its tables but not the database. CONFIG_DIR is still needed for settings. See docs/postgres.md, also for moving existing data. | string | `unset (SQLite in CONFIG_DIR)` |
 | `LOG_ROOT` | Root directory for log files. | string (path) | `/var/log/` |
 | `TMP_DIR` | Staging directory for downloads before moving to destination. | string (path) | `/tmp/shelfmark` |
 | `ENABLE_LOGGING` | Enable file logging under LOG_ROOT/shelfmark/ (including shelfmark.log and startup logs). | boolean | `true` |
@@ -75,7 +75,7 @@ Directory for storing configuration files and plugin settings.
 
 #### `DATABASE_URL`
 
-Experimental. Keep users, requests and download history in this Postgres database (15 or newer) instead of SQLite, e.g. postgresql://user:password@host:5432/shelfmark. Percent-encode special characters in the password. Shelfmark creates its tables but not the database. Data already in SQLite is not copied. CONFIG_DIR is still needed for settings.
+Experimental. Keep users, requests and download history in this Postgres database (15 or newer) instead of SQLite, e.g. postgresql://user:password@host:5432/shelfmark. Percent-encode special characters in the password. Shelfmark creates its tables but not the database. CONFIG_DIR is still needed for settings. See docs/postgres.md, also for moving existing data.
 
 - **Type:** string
 - **Default:** `unset (SQLite in CONFIG_DIR)`
