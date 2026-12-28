@@ -75,7 +75,7 @@ volumes:
 
 > **Tip**: Point the download volume to your CWA or Grimmory ingest folder for automatic import.
 
-> **Note**: CIFS shares require `nobrl` mount option to avoid database lock errors.
+> **Note**: CIFS shares require `nobrl` mount option to avoid database lock errors. If `/config` is on NFS, consider [using Postgres](docs/postgres.md) (experimental).
 
 ### Non-root container mode
 
@@ -128,6 +128,7 @@ Environment variables work for initial setup and Docker deployments. They serve 
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `FLASK_PORT` | Web interface port | `8084` |
+| `DATABASE_URL` | Keep app data in [Postgres](docs/postgres.md) (experimental) | SQLite in `/config` |
 | `INGEST_DIR` | Book download directory | `/books` |
 | `TZ` | Container timezone | `UTC` |
 | `PUID` / `PGID` | Runtime user/group for the default root-startup flow (also supports legacy `UID`/`GID`) | `1000` / `1000` |

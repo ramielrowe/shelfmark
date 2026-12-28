@@ -23,6 +23,7 @@ docker compose up -d
 ## Next Steps
 
 - For volume and path setup, see [Directory and Volume Setup](configuration.md)
+- To keep data in Postgres, for example because `/config` is on NFS, see [Using Postgres](postgres.md)
 - For environment-based setup, see [Environment Variables](environment-variables.md)
 - For authentication and user management, see [Users & Requests](users-and-requests.md) and [OIDC](oidc.md)
 

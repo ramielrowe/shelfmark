@@ -129,6 +129,7 @@ Configure templates in Settings -> Downloads. Template syntax details are docume
 - "Hardlinks not working" or "Files being copied instead": Source and destination are on different filesystems. Move the destination or accept copy fallback.
 - "Downloads work but library does not see them": Destination does not point to the library ingest folder. Check Settings -> Downloads -> Destination.
 - CIFS/SMB shares: Use the `nobrl` mount option to avoid database lock errors. Example: `//server/share /mnt/share cifs nobrl,... 0 0`
+- NFS: SQLite, the default database, does not work reliably there. Keep `/config` on local or block storage, or see [Using Postgres](postgres.md).
 
 ## Related Documentation
 
