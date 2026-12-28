@@ -26,6 +26,8 @@ from shelfmark.core.database import TransactionalDatabase
 from shelfmark.core.postgres import PostgresDatabase
 
 SERVER = os.environ.get("SHELFMARK_TEST_POSTGRES", "")
+# For the tests that need both databases at once.
+RealSqliteDatabase = database.SqliteDatabase
 
 
 def fresh_database_url(purpose: str) -> str:
