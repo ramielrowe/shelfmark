@@ -7,7 +7,15 @@ import threading
 
 import pytest
 
-from shelfmark.core.database import SqliteDatabase, app_database, open_database, run_script
+from shelfmark.core.database import (
+    ConstraintError,
+    DatabaseError,
+    DatabaseUnavailableError,
+    SqliteDatabase,
+    app_database,
+    open_database,
+    run_script,
+)
 from shelfmark.core.user_db import open_user_db
 
 # SQLite's own default is 5000 ms. A start-up migration or a restart reconcile that meets a
@@ -90,7 +98,7 @@ def test_a_script_that_fails_half_way_leaves_nothing_behind(database):
         with database.write() as conn:
             run_script(conn, "CREATE TABLE extra (id INTEGER);\nINSERT INTO missing VALUES (1);\n")
 
-    with pytest.raises(Exception, match="missing"):
+    with pytest.raises(DatabaseError, match="missing"):
         upgrade()
     with database.write() as conn:
         conn.execute("CREATE TABLE extra (id INTEGER)")
@@ -110,7 +118,7 @@ def test_a_read_cannot_write(database):
         with database.read() as conn:
             conn.execute("DELETE FROM shelf")
 
-    with pytest.raises(Exception, match=r"(?i)read.?only"):
+    with pytest.raises(DatabaseError, match=r"(?i)read.?only"):
         write_while_reading()
     assert _names(database) == ["first"]
 
@@ -119,6 +127,15 @@ def test_a_read_does_not_see_an_unfinished_write(database):
     with database.write() as conn:
         conn.execute("INSERT INTO shelf (id, name) VALUES (2, 'second')")
         assert _names(database) == ["first"]
+
+
+def test_a_value_that_must_be_unique_raises_a_constraint_error(database):
+    def add_twice():
+        with database.write() as conn:
+            conn.execute("INSERT INTO shelf (id, name) VALUES (2, 'first')")
+
+    with pytest.raises(ConstraintError):
+        add_twice()
 
 
 @pytest.mark.parametrize("shared", [True, False], ids=["one object", "one object each"])
@@ -152,6 +169,27 @@ def test_sqlite_connections_wait_for_a_busy_writer(db_path):
     for open_connection in (database.read, database.write):
         with open_connection() as conn:
             assert conn.execute("PRAGMA busy_timeout").fetchone()[0] >= _MIN_BUSY_TIMEOUT_MS
+
+
+@pytest.mark.sqlite_only
+def test_a_file_that_cannot_be_opened_is_unavailable(tmp_path):
+    database = SqliteDatabase(str(tmp_path / "no such folder" / "app.db"))
+    for use in (database.read, database.write):
+        with pytest.raises(DatabaseUnavailableError), use():
+            pass
+    with pytest.raises(DatabaseUnavailableError):
+        database.prepare()
+
+
+@pytest.mark.sqlite_only
+def test_a_file_that_is_not_a_database_is_an_error_but_not_unavailable(tmp_path):
+    path = tmp_path / "app.db"
+    path.write_text("not a database" * 100)
+
+    with pytest.raises(DatabaseError) as raised, SqliteDatabase(str(path)).read() as conn:
+        conn.execute("SELECT * FROM shelf")
+
+    assert not isinstance(raised.value, DatabaseUnavailableError)
 
 
 @pytest.mark.sqlite_only

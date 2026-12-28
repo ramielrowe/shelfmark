@@ -7,12 +7,12 @@ carry full metadata incl. covers) and the request-service validation/dedup path.
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from shelfmark.core import library_index
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.download_history_service import ACTIVE_DOWNLOAD_STATUS
 from shelfmark.core.hardcover_scheduler import cycle_expired
 from shelfmark.core.logger import setup_logger
@@ -242,7 +242,7 @@ def _requested_books(
         return books
     try:
         rows = history.list_requested_books()
-    except sqlite3.Error as exc:
+    except DatabaseError as exc:
         logger.debug("hardcover-sync: history dedup query failed: %s", exc)
         return books
     for row in rows:

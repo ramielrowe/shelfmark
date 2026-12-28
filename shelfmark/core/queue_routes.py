@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import binascii
 import os
-import sqlite3
 import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -12,6 +11,7 @@ from urllib.parse import quote
 
 from flask import Response, jsonify, request, send_file, session
 
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.delivered_files import open_delivered_file
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.models import build_filename
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 _IMPORT_OPERATIONAL_ERRORS = (ImportError, *_OPERATIONAL_ERRORS)
 
 

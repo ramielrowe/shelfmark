@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import sqlite3
 from typing import TYPE_CHECKING
 
 from flask import g, jsonify, session
 
 from shelfmark.core import hardcover_scheduler, stats
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 
 if TYPE_CHECKING:
@@ -49,7 +49,7 @@ def register_stats_routes(
             return jsonify({"error": "User database unavailable"}), 503
         try:
             payload = stats.collect(user_db.database)
-        except sqlite3.Error:
+        except DatabaseError:
             logger.exception("stats: could not read the database")
             return jsonify({"error": "Internal Server Error"}), 500
         payload["scheduler"] = hardcover_scheduler.status()

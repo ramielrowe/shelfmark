@@ -1,6 +1,5 @@
 """Tests for strict release matching and auto-download of pending requests."""
 
-import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,6 +11,7 @@ from shelfmark.core import (
     search_deadline,
     text_match,
 )
+from shelfmark.core.database import DatabaseUnavailableError
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.search_deadline import SearchDeadline
 from shelfmark.core.user_db import UserDB
@@ -4315,7 +4315,7 @@ class TestOwnerPolicyGate:
         def _update(request_id, **fields):
             """Fail the first request's update the way a locked database would."""
             if request_id == first["id"]:
-                raise sqlite3.OperationalError("database is locked")
+                raise DatabaseUnavailableError("database is locked")
             return real_update(request_id, **fields)
 
         monkeypatch.setattr(user_db, "update_request", _update)

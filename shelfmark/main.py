@@ -1,7 +1,6 @@
 """Flask app - routes, WebSocket handlers, and middleware."""
 
 import os
-import sqlite3
 import time
 from functools import wraps
 from importlib import import_module
@@ -59,6 +58,7 @@ from shelfmark.core.auth_routes import (  # noqa: F401
     register_auth_routes,
 )
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import DatabaseError, DatabaseUnavailableError
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.download_recording import register_download_recording
 from shelfmark.core.logger import setup_logger
@@ -96,7 +96,7 @@ if TYPE_CHECKING:
 
 
 logger = setup_logger(__name__)
-_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 _IMPORT_OPERATIONAL_ERRORS = (ImportError, *_OPERATIONAL_ERRORS)
 
 
@@ -214,7 +214,7 @@ try:
         ),
     )
     register_series_gap_routes(app, user_db)
-except (sqlite3.OperationalError, OSError) as e:
+except (DatabaseUnavailableError, OSError) as e:
     logger.warning(
         "User database initialization failed: %s. Multi-user authentication features will be disabled. Ensure CONFIG_DIR (%s) exists and is writable.",
         e,
@@ -235,7 +235,7 @@ def _warn_if_local_admin_missing() -> None:
     try:
         if user_db.has_admin_with_password():
             return
-    except sqlite3.Error:
+    except DatabaseError:
         return
     logger.warning(
         "AUTH_METHOD=%s is active but no local admin account with a password exists. If no "

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import io
-import sqlite3
 import uuid
 import zipfile
 from pathlib import Path
@@ -13,6 +12,7 @@ from unittest.mock import ANY, patch
 
 import pytest
 
+from shelfmark.core.database import DatabaseUnavailableError
 from shelfmark.core.delivered_files import file_identity
 from shelfmark.core.models import DownloadTask, QueueStatus
 from shelfmark.core.viewer_redaction import public_download_id
@@ -1102,7 +1102,7 @@ class TestActivityRoutes:
             patch.object(
                 main_module.user_db,
                 "get_user",
-                side_effect=sqlite3.OperationalError("database is locked"),
+                side_effect=DatabaseUnavailableError("database is locked"),
             ),
             patch("shelfmark.core.activity_routes.logger.warning") as mock_warning,
         ):

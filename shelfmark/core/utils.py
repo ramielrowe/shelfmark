@@ -4,12 +4,12 @@ import base64
 import importlib
 import os
 import re
-import sqlite3
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import normalize_optional_text
 
@@ -229,7 +229,7 @@ def _resolve_destination_username(
         if not user:
             return ""
         return str(user.get("username") or "").strip()
-    except ImportError, OSError, sqlite3.Error:
+    except ImportError, OSError, DatabaseError:
         return ""
 
 

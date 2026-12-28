@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 import subprocess
 from functools import wraps
 from pathlib import Path
@@ -17,6 +16,7 @@ from shelfmark.config.settings import _SUPPORTED_BOOK_LANGUAGE
 from shelfmark.core import search_deadline
 from shelfmark.core.api_errors import error_response
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import normalize_optional_text
 from shelfmark.download import orchestrator as backend
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 _IMPORT_OPERATIONAL_ERRORS = (ImportError, *_OPERATIONAL_ERRORS)
 
 _BASE_TAG = '<base href="/" data-shelfmark-base />'

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +11,7 @@ from flask import jsonify, request, session
 from shelfmark.core import search_deadline
 from shelfmark.core.api_errors import error_response
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.models import QueueStatus, SearchFilters
 from shelfmark.core.release_inspect_routes import register_release_inspect_routes
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 _IMPORT_OPERATIONAL_ERRORS = (ImportError, *_OPERATIONAL_ERRORS)
 
 _AUDIOBOOK_CATEGORY_RANGE = (3030, 3049)

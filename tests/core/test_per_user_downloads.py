@@ -6,10 +6,10 @@ can be filtered by user.
 """
 
 import logging
-import sqlite3
 
 import pytest
 
+from shelfmark.core.database import DatabaseUnavailableError
 from shelfmark.core.models import DownloadTask, QueueStatus
 from shelfmark.core.queue import BookQueue
 
@@ -326,7 +326,7 @@ class TestUserDestinationTemplate:
         monkeypatch.setattr(config, "get", fake_config_get)
         monkeypatch.setattr(
             "shelfmark.core.user_db.UserDB.get_user",
-            lambda self, **kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("locked")),
+            lambda self, **kwargs: (_ for _ in ()).throw(DatabaseUnavailableError("locked")),
         )
 
         result = get_destination(is_audiobook=False, user_id=42, username=None)

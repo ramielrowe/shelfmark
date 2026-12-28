@@ -15,6 +15,8 @@ from unittest.mock import patch
 import pytest
 from werkzeug.security import generate_password_hash
 
+from shelfmark.core.database import DatabaseError, DatabaseUnavailableError
+
 
 @pytest.fixture(scope="module")
 def main_module():
@@ -166,7 +168,7 @@ class TestLoginBuiltin:
 
     def test_database_error_is_500(self, main_module, client, temp_user_db, monkeypatch):
         def boom(**kwargs):
-            raise sqlite3.OperationalError("fake failure")
+            raise DatabaseUnavailableError("fake failure")
 
         monkeypatch.setattr(temp_user_db, "get_user", boom)
         with _mode(main_module, "builtin"):
@@ -654,7 +656,7 @@ class TestAuthCheck:
         temp_user_db.get_user_cached(user_id=user["id"])
 
         def boom(**kwargs):
-            raise sqlite3.Error("fake")
+            raise DatabaseError("fake")
 
         monkeypatch.setattr(temp_user_db, "get_user", boom)
         with _mode(main_module, "builtin"):

@@ -13,6 +13,7 @@ from shelfmark.core.activity_view_state_service import (
     ActivityViewStateService,
     normalize_viewer_scope,
 )
+from shelfmark.core.database import ConstraintError
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.requests_service import RequestServiceError, create_requests
 from shelfmark.core.user_db import UserDB, sync_builtin_admin_user
@@ -268,7 +269,7 @@ class TestUsers:
     def test_a_refused_update_changes_nothing(self, user_db, alice):
         user_db.create_user(username="bob")
 
-        with pytest.raises(Exception, match=r"(?i)unique"):
+        with pytest.raises(ConstraintError):
             user_db.update_user(alice["id"], display_name="Alice", username="bob")
 
         assert user_db.get_user(user_id=alice["id"]) == alice

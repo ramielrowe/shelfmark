@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import importlib
-import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from shelfmark.core import download_recording
+from shelfmark.core.database import DatabaseUnavailableError
 from shelfmark.core.models import DownloadTask, QueueStatus
 from shelfmark.core.notifications import NotificationEvent
 from shelfmark.core.queue import BookQueue
@@ -104,8 +104,8 @@ class TestQueuedRecord:
 
         queue.set_queue_hook(_queued_hook())
         services.history.record_download.side_effect = [
-            sqlite3.OperationalError("locked"),
-            sqlite3.OperationalError("locked"),
+            DatabaseUnavailableError("locked"),
+            DatabaseUnavailableError("locked"),
             None,
         ]
         replacement = DownloadTask(task_id=task_id, source="direct_download", title="Replacement")
@@ -168,7 +168,7 @@ class TestQueuedRecord:
         services.view_state.clear_item_for_all_viewers.assert_not_called()
 
     def test_record_failure_is_swallowed_and_skips_view_state_reset(self, main_module, services):
-        services.history.record_download.side_effect = sqlite3.OperationalError("locked")
+        services.history.record_download.side_effect = DatabaseUnavailableError("locked")
 
         _queued_hook()("t5", _task())
 
@@ -278,7 +278,7 @@ class TestTerminalSnapshot:
         ws_emit.assert_not_called()
 
     def test_finalize_failure_is_swallowed_and_emits_nothing(self, main_module, services, ws_emit):
-        services.history.finalize_download.side_effect = sqlite3.OperationalError("locked")
+        services.history.finalize_download.side_effect = DatabaseUnavailableError("locked")
         with patch.object(_recording(), "notify_admin"), patch.object(_recording(), "notify_user"):
             _terminal_hook()("t1", QueueStatus.COMPLETE, _task())
 
@@ -496,7 +496,7 @@ class TestReopenAfterTerminalError:
             patch.object(_recording(), "notify_user"),
             patch.object(backend, "can_retry_download_task", return_value=False),
             patch.object(
-                _recording(), "reopen_failed_request", side_effect=sqlite3.OperationalError("x")
+                _recording(), "reopen_failed_request", side_effect=DatabaseUnavailableError("x")
             ),
         ):
             _terminal_hook()("t1", QueueStatus.ERROR, _task(request_id=42))
@@ -517,7 +517,7 @@ def test_terminal_hook_returns_false_when_history_finalization_fails_operational
     main_module, services
 ):
     """Swallowed operational finalization errors signal the queue to keep _completing."""
-    services.history.finalize_download.side_effect = sqlite3.OperationalError("locked")
+    services.history.finalize_download.side_effect = DatabaseUnavailableError("locked")
     with (
         patch.object(_recording(), "notify_admin"),
         patch.object(_recording(), "notify_user"),

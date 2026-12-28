@@ -5,13 +5,13 @@ checks a signed-in session against users.db on every request.
 
 from __future__ import annotations
 
-import sqlite3
 from typing import TYPE_CHECKING, NoReturn
 
 from flask import Response, g, jsonify, request, session
 
 from shelfmark.core import api_key as api_key_module  # module access lets tests monkeypatch the key
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.external_user_linking import upsert_external_user
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import normalize_optional_text
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 
 
 def _raise_runtime_error(message: str) -> NoReturn:
