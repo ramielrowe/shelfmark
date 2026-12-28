@@ -328,7 +328,29 @@ class TestSyncWishlist:
             "shelfmark.core.library_index.is_in_library", lambda *_args, **_kwargs: False
         )
 
-    def test_a_sync_pass_reads_the_history_once(self, user_db, db_path, monkeypatch):
+    def test_a_download_that_starts_while_the_shelf_is_fetched_counts(
+        self, user_db, db_path, monkeypatch
+    ):
+        other = user_db.create_user(username="other", role="user")
+        reader = user_db.create_user(username="reader", role="user")
+        request_id = _request(user_db, other["id"], "1")
+        provider = _Provider({1: [[_book("1", "One")]]})
+        fetch = provider._fetch_current_user_books_by_status
+
+        def slow_fetch(*args):
+            _insert_history(db_path, title="One", author="x", request_id=request_id)
+            return fetch(*args)
+
+        provider._fetch_current_user_books_by_status = slow_fetch
+        self._use_provider(monkeypatch, provider)
+
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=reader["id"]
+        )
+
+        assert (summary["added"], summary["skipped"]) == (0, 1)
+
+    def test_a_shelf_reads_the_history_once(self, user_db, db_path, monkeypatch):
         user_db.create_user(username="admin", role="admin")
         provider = _Provider({1: [[_book(1, "One"), _book(2, "Two"), _book(3, "Three")]]})
         self._use_provider(monkeypatch, provider)
