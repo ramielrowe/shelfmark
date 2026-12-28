@@ -7,6 +7,8 @@ caller gets, and the types and order they come in.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 
 from shelfmark.core.activity_view_state_service import (
@@ -226,6 +228,8 @@ class TestRequestLifecycle:
         assert user_db.set_rejected_request_hidden(rejected, hidden=True) is True
         assert user_db.set_rejected_request_hidden(rejected, hidden=True) is True
         assert user_db.list_hidden_rejected_request_ids() == [rejected]
+        [row] = db_rows.fetch_all(user_db.database, "SELECT * FROM rejected_request_hidden")
+        assert datetime.fromisoformat(row["hidden_at"]).tzinfo is not None
 
         assert user_db.set_rejected_request_hidden(rejected, hidden=False) is True
         assert user_db.list_hidden_rejected_request_ids() == []
@@ -249,6 +253,8 @@ class TestRequestLifecycle:
         assert page(limit=2) == newest_first[:2]
         assert page(limit=2, offset=2) == newest_first[2:4]
         assert page(offset=3) == newest_first[3:]
+        assert page(limit=2**70) == newest_first
+        assert page(limit=2, offset=2**70) == []
         assert page(limit=0) == []
         assert page(limit=-1, offset=-1) == newest_first
 
