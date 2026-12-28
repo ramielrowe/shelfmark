@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from shelfmark.core.database import DatabaseError
+from shelfmark.core.database import DatabaseError, DatabaseUnavailableError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.models import TERMINAL_QUEUE_STATUSES, QueueStatus
 from shelfmark.core.notifications import (
@@ -52,9 +52,7 @@ def _queue_status_to_notification_event(status: QueueStatus) -> NotificationEven
     return None
 
 
-def _notify_admin_for_terminal_download_status(
-    *, task_id: str, status: QueueStatus, task: Any
-) -> None:
+def _notify_for_terminal_download_status(*, task_id: str, status: QueueStatus, task: Any) -> None:
     """Notify the admins, and the user who owns the task, that a download completed or failed.
 
     A notifier that raises is logged and does not stop the other.
@@ -86,7 +84,7 @@ def _notify_admin_for_terminal_download_status(
     )
     try:
         notify_admin(event, context)
-    except (RuntimeError, TypeError, ValueError) as exc:
+    except (RuntimeError, TypeError, ValueError, DatabaseError) as exc:
         logger.warning(
             "Failed to trigger admin notification for download %s (%s): %s",
             task_id,
@@ -97,7 +95,7 @@ def _notify_admin_for_terminal_download_status(
         return
     try:
         notify_user(owner_user_id, event, context)
-    except (RuntimeError, TypeError, ValueError) as exc:
+    except (RuntimeError, TypeError, ValueError, DatabaseError) as exc:
         logger.warning(
             "Failed to trigger user notification for download %s (%s, user_id=%s): %s",
             task_id,
@@ -216,20 +214,20 @@ def register_download_recording(
         return True
 
     def _record_download_terminal_snapshot(task_id: str, status: QueueStatus, task: Any) -> bool:
-        """Record a finished download: notify, finalize its history and tell the Activity view.
+        """Record a finished download: finalize its history, tell the Activity view, notify.
 
         A failed download that cannot be retried also reopens the request it was fulfilling.
+        Returns False when the database did not take it. The queue then calls this again later,
+        and because the notifications come last they are sent once.
         """
-        _notify_admin_for_terminal_download_status(task_id=task_id, status=status, task=task)
-
         final_status = _queue_status_to_final_activity_status(status)
         if final_status is None:
+            _notify_for_terminal_download_status(task_id=task_id, status=status, task=task)
             return True
 
         history_service = get_download_history_service()
         view_state_service = get_activity_view_state_service()
         user_db = get_user_db()
-        finalized_download = False
         if history_service is not None:
             try:
                 history_service.finalize_download(
@@ -240,11 +238,10 @@ def register_download_recording(
                     download_identity=_delivered_identity(task),
                     retry_payload=backend.serialize_task_for_retry(task),
                 )
-                finalized_download = True
             except _OPERATIONAL_ERRORS as exc:
                 logger.warning("Failed to finalize download history for task %s: %s", task_id, exc)
+                return False
 
-        if finalized_download:
             _emit_activity_update_for_task(
                 task=task,
                 payload={
@@ -254,16 +251,27 @@ def register_download_recording(
                 },
             )
 
-        history_finalized = history_service is None or finalized_download
-        if user_db is None or status != QueueStatus.ERROR:
-            return history_finalized
-
         request_id = normalize_positive_int(getattr(task, "request_id", None))
-        if request_id is None:
-            return history_finalized
-        if backend.can_retry_download_task(task, status):
-            return history_finalized
+        if (
+            user_db is not None
+            and status == QueueStatus.ERROR
+            and request_id is not None
+            and not backend.can_retry_download_task(task, status)
+            and not _reopen_request(user_db, view_state_service, request_id, task_id, task)
+        ):
+            return False
 
+        _notify_for_terminal_download_status(task_id=task_id, status=status, task=task)
+        return True
+
+    def _reopen_request(
+        user_db: UserDB,
+        view_state_service: ActivityViewStateService | None,
+        request_id: int,
+        task_id: str,
+        task: Any,
+    ) -> bool:
+        """Reopen the request a download failed to fulfil. False if the database is down."""
         raw_error_message = getattr(task, "status_message", None)
         fallback_reason = (
             raw_error_message.strip()
@@ -284,6 +292,9 @@ def register_download_recording(
                         item_key=f"request:{request_id}",
                     )
                 emit_request_update_events([reopened_request])
+        except DatabaseUnavailableError as exc:
+            logger.warning("Could not reopen request %s for now: %s", request_id, exc)
+            return False
         except _OPERATIONAL_ERRORS as exc:
             logger.warning(
                 "Failed to reopen request %s after terminal download error %s: %s",
@@ -291,7 +302,7 @@ def register_download_recording(
                 task_id,
                 exc,
             )
-        return history_finalized
+        return True
 
     backend.book_queue.set_queue_hook(_record_download_queued)
     backend.book_queue.set_terminal_status_hook(_record_download_terminal_snapshot)

@@ -1243,6 +1243,8 @@ class _BypassHelper:
     def _spawn(self) -> subprocess.Popen[str]:
         env_vars = os.environ.copy()
         env_vars[_BYPASS_CHILD_ENV] = "1"
+        # Only the main process uses the database, and Chrome would inherit its password.
+        env_vars.pop("DATABASE_URL", None)
         env_vars = _prepare_child_browser_env(env_vars)
         return subprocess.Popen(
             [sys.executable, "-m", "shelfmark.bypass.internal_bypasser"],
