@@ -429,10 +429,16 @@ def test_a_script_environment_without_a_no_proxy_is_unchanged(settings, monkeypa
     import os
 
     settings.update(QBITTORRENT_URL="http://qbittorrent:8080")
-    for name in ("NO_PROXY", "no_proxy"):
+    for name in ("NO_PROXY", "no_proxy", "DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
 
     assert network.script_environment() == dict(os.environ)
+
+
+def test_a_script_is_not_given_the_database_password(settings, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://app:s3cret@db/shelfmark")
+
+    assert "DATABASE_URL" not in network.script_environment()
 
 
 @pytest.mark.parametrize("value", ["*", "  *  ", ""])

@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "genDebug.sh"
 
 
@@ -98,17 +100,19 @@ def test_proxy_credentials_are_redacted() -> None:
     assert "NO_PROXY=localhost" in lines
 
 
-def test_database_passwords_are_redacted() -> None:
-    lines = _filtered_env_lines(
-        {
-            "PATH": "/usr/bin:/bin",
-            "DATABASE_URL": "postgresql://app:s3%2Fcret@db/books?password=s3cret&sslmode=require",
-        }
-    )
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://app:s3cret@db/books",
+        "postgresql://app:s3cret#more@db/books",  # Not encoded, so refused, but still logged.
+        "postgresql://db/books?user=app&password=s3cret&sslpassword=s3cret",
+    ],
+)
+def test_the_database_url_is_redacted(url) -> None:
+    lines = _filtered_env_lines({"PATH": "/usr/bin:/bin", "DATABASE_URL": url})
 
-    assert (
-        "DATABASE_URL=postgresql://[REDACTED]@db/books?password=[REDACTED]&sslmode=require" in lines
-    )
+    assert "DATABASE_URL=[REDACTED]" in lines
+    assert "s3cret" not in "".join(lines)
 
 
 def test_the_container_log_in_debug_mode_uses_the_same_filter() -> None:

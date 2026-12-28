@@ -1483,6 +1483,8 @@ def concurrent_download_loop() -> None:
                     if ws_manager:
                         ws_manager.broadcast_status_update(queue_status())
 
+                book_queue.retry_failed_recordings()
+
                 current_time = time.time()
                 # A cancelled worker that has not returned stops holding a slot.
                 _abandon_unresponsive_attempts(active_futures.values(), current_time)

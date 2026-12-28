@@ -296,7 +296,8 @@ def test_the_replacement_resolvers_take_the_same_names_as_the_original():
 def test_the_database_host_is_looked_up_in_system_dns(monkeypatch):
     network = _set_auto_dns_mode(monkeypatch)
     monkeypatch.setenv(
-        "DATABASE_URL", "postgresql://app:secret@one.db.example,Two.db.example:5433/a"
+        "DATABASE_URL",
+        "postgresql://app:secret@one.db.example/a?host=one.db.example,Two.db.example",
     )
     looked_up: list[str] = []
 

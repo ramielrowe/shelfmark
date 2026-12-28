@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from shelfmark.core.database import DatabaseUnavailableError
 from tests.core.sessions import sign_in
 
 
@@ -177,3 +178,24 @@ class TestDisconnect:
         leave.assert_called_once()
         assert isinstance(leave.call_args.args[0], str) and leave.call_args.args[0]
         disconnected.assert_called_once_with()
+
+
+def test_an_outage_fails_the_event_but_keeps_the_user_signed_in(main_module, client):
+    _login(client, db_user_id=1)
+    check = "shelfmark.main.revalidate_session"
+    with patch.object(main_module, "get_auth_mode", return_value="builtin"):
+        with patch(check, side_effect=DatabaseUnavailableError("down")):
+            socket = _socket(main_module, client)
+            assert _events(socket) == [("error", {"message": "Failed to get status"})]
+            socket.emit("request_status")
+            assert _events(socket) == [("error", {"message": "Failed to get status"})]
+
+        with (
+            patch.object(main_module.backend, "queue_status", return_value=_STATUS),
+            patch(check),
+        ):
+            socket.emit("request_status")
+            [(name, _status)] = _events(socket)
+            socket.disconnect()
+
+    assert name == "status_update"

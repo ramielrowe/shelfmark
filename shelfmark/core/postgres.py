@@ -45,6 +45,9 @@ _CONNECTION_TIMEOUT_SECONDS = 10
 # gunicorn's limit for a worker to start (300 s, in entrypoint.sh).
 _STARTUP_TIMEOUT_SECONDS = 60
 _STARTUP_RETRY_SECONDS = 2
+# How long the pool goes on trying by itself, waiting longer each time. After this the next
+# request makes it try at once, so the app recovers as soon as Postgres does.
+_RECONNECT_SECONDS = 5
 _CONNECTION_DEFAULTS = {
     "application_name": "shelfmark",
     # Without these a server that vanished, such as a pod whose node died, is noticed only
@@ -139,11 +142,13 @@ def _connection_settings(url: str) -> dict[str, Any]:
     # A password with "@" or "/" in it splits in the wrong place, and the error that follows
     # would show the rest of it as the host.
     parts = f"{settings.get('host', '')}{settings.get('dbname', '')}"
+    # One for each host, and empty for those that name none.
+    ports = str(settings.get("port", "")).replace(",", "")
     if (
         not url.startswith(("postgres://", "postgresql://"))
         or not settings
         or "@" in parts
-        or not str(settings.get("port", "0")).replace(",", "").isdigit()
+        or not (ports.isdigit() or not ports)
     ):
         msg = (
             "DATABASE_URL is not a valid Postgres URL. It must look like "
@@ -164,10 +169,12 @@ class PostgresDatabase(TransactionalDatabase):
         super().__init__()
         self._settings = _connection_settings(url)
         self._ready = False
+        self._give_up_at: float | None = None
         self._pool = ConnectionPool(
             min_size=1,
             max_size=_MAX_CONNECTIONS,
             timeout=_CONNECTION_TIMEOUT_SECONDS,
+            reconnect_timeout=_RECONNECT_SECONDS,
             open=False,
             configure=_configure,
             # Tried before each use, so that a restart of Postgres does not fail the first
@@ -180,13 +187,15 @@ class PostgresDatabase(TransactionalDatabase):
         )
 
     def _wait_until_ready(self) -> None:
-        deadline = time.monotonic() + _STARTUP_TIMEOUT_SECONDS
+        # Counted from the first call: more than one thing at start-up needs the database.
+        if self._give_up_at is None:
+            self._give_up_at = time.monotonic() + _STARTUP_TIMEOUT_SECONDS
         while True:
             try:
                 # Not through the pool, whose own error does not say what went wrong.
                 psycopg.connect(**self._settings).close()
             except psycopg.OperationalError as exc:
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= self._give_up_at:
                     msg = f"Could not connect to Postgres (DATABASE_URL): {exc}"
                     raise DatabaseUnavailableError(msg) from None
                 logger.warning("Waiting for Postgres: %s", exc)
