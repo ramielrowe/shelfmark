@@ -229,6 +229,26 @@ except (DatabaseUnavailableError, OSError) as e:
     activity_view_state_service = None
 
 
+def _warn_if_data_was_not_copied() -> None:
+    """Point an install that has just moved to Postgres to the command that brings its data."""
+    if user_db is None or not postgres_url() or not (Path(CONFIG_DIR) / "users.db").is_file():
+        return
+    try:
+        if user_db.list_users():
+            return
+    except DatabaseError:
+        return
+    logger.warning(
+        "The Postgres database has no users, but %s/users.db exists. To bring its data over, stop "
+        "Shelfmark and run: python -m shelfmark.core.copy_to_postgres. It needs a Postgres "
+        "database without any data, so do this before you create users here.",
+        CONFIG_DIR,
+    )
+
+
+_warn_if_data_was_not_copied()
+
+
 def _warn_if_local_admin_missing() -> None:
     """Log a recovery hint when builtin/OIDC auth is active without a local admin."""
     if user_db is None or DISABLE_LOCAL_AUTH:
