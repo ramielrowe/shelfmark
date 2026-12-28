@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import time
+
 import pytest
 
+from shelfmark.core import postgres
+from shelfmark.core.database import app_database
+from shelfmark.core.user_db import open_user_db
 from shelfmark.download import torrent_ledger
 
 
@@ -45,6 +51,7 @@ def test_forget_drops_only_the_named_hashes():
     assert torrent_ledger.entries() == {"b": "t2"}
 
 
+@pytest.mark.sqlite_only
 def test_an_unusable_ledger_never_raises(monkeypatch, tmp_path):
     monkeypatch.setattr(torrent_ledger, "_path", lambda: tmp_path / "missing" / "ledger.db")
 
@@ -53,3 +60,31 @@ def test_an_unusable_ledger_never_raises(monkeypatch, tmp_path):
     torrent_ledger.forget("a")
 
     assert torrent_ledger.entries() == {}
+
+
+def test_an_unreachable_postgres_never_raises(monkeypatch):
+    """The download goes on. Its torrent is only never swept."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://app@127.0.0.1:1/shelfmark")
+    monkeypatch.setattr(postgres, "_CONNECTION_TIMEOUT_SECONDS", 0.2)
+
+    torrent_ledger.record("a", "t1")
+    torrent_ledger.claim("a", "t2")
+    torrent_ledger.forget("a")
+
+    assert torrent_ledger.entries() == {}
+
+
+@pytest.mark.skipif(not os.environ.get("SHELFMARK_TEST_POSTGRES"), reason="needs Postgres")
+def test_with_a_database_url_it_is_kept_with_the_rest_of_the_data(monkeypatch, tmp_path):
+    from tests.postgres import fresh_database_url
+
+    monkeypatch.setenv("DATABASE_URL", fresh_database_url("ledger"))
+    open_user_db()
+
+    torrent_ledger.record("ABC", "task-1")
+
+    assert torrent_ledger.entries() == {"abc": "task-1"}
+    with app_database().read() as conn:
+        [row] = conn.execute("SELECT hash, added_at FROM torrent_ledger").fetchall()
+    assert row["added_at"] == pytest.approx(time.time(), abs=60)
+    assert not (tmp_path / "torrent_ledger.db").exists()
