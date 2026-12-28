@@ -5,7 +5,7 @@ from importlib import import_module
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Self
 
-from shelfmark.core.database import DatabaseError, DatabaseUnavailableError, postgres_url
+from shelfmark.core.database import DatabaseError, postgres_url
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -237,7 +237,7 @@ class Config:
 
         try:
             settings = user_db.get_user_settings(user_id)
-        except DatabaseUnavailableError, OSError, ValueError, TypeError:
+        except DatabaseError, OSError, ValueError, TypeError:
             if postgres_url():
                 raise
             return {}
