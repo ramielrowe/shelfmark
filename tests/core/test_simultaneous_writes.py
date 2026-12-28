@@ -9,8 +9,9 @@ from __future__ import annotations
 import threading
 
 import pytest
+from flask import Flask
 
-from shelfmark.core import external_user_linking, requests_service
+from shelfmark.core import admin_routes, external_user_linking, requests_service
 from shelfmark.core.requests_service import RequestServiceError
 from shelfmark.core.user_db import UserDB
 
@@ -195,3 +196,28 @@ def test_settings_saved_together_are_all_kept(user_db, user_dbs):
     _all_at_once(lambda db, n: db.set_user_settings(user, {f"KEY_{n}": n}), user_dbs)
 
     assert user_db.get_user_settings(user) == {f"KEY_{n}": n for n in range(_CALLERS)}
+
+
+@pytest.mark.parametrize("method", ["PUT", "DELETE"])
+def test_the_last_admins_are_not_all_removed(user_db, user_dbs, monkeypatch, method):
+    admins = [
+        user_db.create_user(username=f"admin{n}", role="admin", password_hash="hash")["id"]
+        for n in range(_CALLERS)
+    ]
+    monkeypatch.setattr(admin_routes, "load_active_auth_mode", lambda *_a, **_k: "builtin")
+    _hold_open(monkeypatch, admin_routes, "_is_last_local_password_admin")
+
+    def remove(db, n):
+        app = Flask(__name__)
+        app.secret_key = "test"
+        admin_routes.register_admin_routes(app, db)
+        client = app.test_client()
+        with client.session_transaction() as session:
+            session.update({"user_id": "someone", "is_admin": True})
+        body = {"role": "user"} if method == "PUT" else None
+        return client.open(f"/api/admin/users/{admins[n]}", method=method, json=body).status_code
+
+    outcomes = _all_at_once(remove, user_dbs)
+
+    assert sorted(outcomes) == [200] * (_CALLERS - 1) + [400]
+    assert [user["role"] for user in user_db.list_users()].count("admin") == 1
