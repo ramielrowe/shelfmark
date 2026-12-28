@@ -465,10 +465,11 @@ class DownloadHistoryService:
             return [str(row["task_id"]) for row in rows]
 
     def list_queued_since(self, since: str, *, source: str) -> list[dict[str, Any]]:
-        """Return the downloads from ``source`` queued at or after ``since`` (ISO, UTC)."""
+        """Return status, message and retry payload of downloads from ``source`` queued since."""
         with self._db.read() as conn:
             rows = conn.execute(
-                "SELECT * FROM download_history WHERE source = ? AND queued_at >= ?",
+                "SELECT task_id, final_status, status_message, retry_payload "
+                "FROM download_history WHERE source = ? AND queued_at >= ?",
                 (source, since),
             ).fetchall()
             return [row for row in map(self._row_to_dict, rows) if row is not None]
