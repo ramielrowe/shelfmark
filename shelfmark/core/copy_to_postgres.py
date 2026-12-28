@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,8 @@ from shelfmark.core.database import (
 from shelfmark.core.migrations import TORRENT_LEDGER_SQL, migrate
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from shelfmark.core.database import Connection, Database
 
 # In an order that puts every row after the rows it refers to.
@@ -55,14 +58,16 @@ def copy_to_postgres(config_dir: Path, target: Database) -> dict[str, int]:
     with tempfile.TemporaryDirectory(prefix="shelfmark-copy-") as folder:
         users_copy = _copy_file(users_file, Path(folder))
         migrate(SqliteDatabase(str(users_copy)))
-        ledger_copy = Path(folder) / "torrent_ledger.db"
-        if (config_dir / ledger_copy.name).is_file():
-            _copy_file(config_dir / ledger_copy.name, Path(folder))
+        ledger_file = config_dir / "torrent_ledger.db"
+        ledger_copy = Path(folder) / ledger_file.name
+        if ledger_file.is_file():
+            _copy_file(ledger_file, Path(folder))
         with SqliteDatabase(str(ledger_copy)).write() as conn:
             run_script(conn, TORRENT_LEDGER_SQL)
 
         with closing(_open(users_copy)) as users, closing(_open(ledger_copy)) as ledger:
             _repair_references(users)
+            _drop_unused_view_state(users)
             target.prepare()
             migrate(target)
             sources = [(table, users) for table in USER_TABLES] + [(LEDGER_TABLE, ledger)]
@@ -75,15 +80,19 @@ def copy_to_postgres(config_dir: Path, target: Database) -> dict[str, int]:
 
 def _copy_file(source: Path, folder: Path) -> Path:
     """Copy a SQLite file and its journal, which can hold changes not yet in the file itself."""
-    files = [source, *(source.with_name(source.name + end) for end in ("-wal", "-journal"))]
+    # SQLite keeps the journal next to the file itself, not next to a link to it.
+    file = source.resolve()
+    files = {end: file.with_name(file.name + end) for end in ("", "-wal", "-journal")}
 
     def state() -> list[tuple[int, int] | None]:
-        return [(s.st_size, s.st_mtime_ns) if (s := _stat(file)) else None for file in files]
+        return [
+            (s.st_size, s.st_mtime_ns) if (s := _stat(file)) else None for file in files.values()
+        ]
 
     before = state()
-    for file, found in zip(files, before, strict=True):
+    for (end, file), found in zip(files.items(), before, strict=True):
         if found:
-            shutil.copyfile(file, folder / file.name)
+            shutil.copyfile(file, folder / f"{source.name}{end}")
     if state() != before:
         msg = f"{source} changed while it was being copied. Stop Shelfmark first, then try again."
         raise CopyError(msg)
@@ -109,6 +118,8 @@ def _repair_references(conn: sqlite3.Connection) -> None:
     SQLite only enforces references when asked to, which old releases and other tools did not do.
     Postgres always does.
     """
+    left_out: Counter[str] = Counter()
+    cleared: Counter[str] = Counter()
     while broken := conn.execute("PRAGMA foreign_key_check").fetchall():
         for table, rowid, _parent, reference in broken:
             [(column, on_delete)] = [
@@ -117,13 +128,32 @@ def _repair_references(conn: sqlite3.Connection) -> None:
                 if row[0] == reference
             ]
             if on_delete == "CASCADE":
-                conn.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))  # noqa: S608
+                deleted = conn.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))  # noqa: S608
+                left_out[table] += deleted.rowcount
             else:
                 conn.execute(
                     f"UPDATE {table} SET {column} = NULL WHERE rowid = ?",  # noqa: S608
                     (rowid,),
                 )
-        _say(f"Repaired {len(broken)} reference(s) to users or requests that no longer exist.")
+                cleared[f"{table}.{column}"] += 1
+    for table, count in left_out.items():
+        _say(f"Left out {count} row(s) of {table}: their user or request no longer exists.")
+    for name, count in cleared.items():
+        _say(f"Cleared {name} in {count} row(s): it named a user or request that no longer exists.")
+
+
+def _drop_unused_view_state(conn: sqlite3.Connection) -> None:
+    """Leave out what users and requests that are gone had dismissed, as deleting them does.
+
+    These rows name them in text, so they are not references that SQLite could check.
+    """
+    conn.execute(
+        "DELETE FROM activity_view_state "
+        "WHERE (viewer_scope LIKE 'user:%' "
+        "AND substr(viewer_scope, 6) NOT IN (SELECT CAST(id AS TEXT) FROM users)) "
+        "OR (item_type = 'request' AND item_key LIKE 'request:%' "
+        "AND substr(item_key, 9) NOT IN (SELECT CAST(id AS TEXT) FROM download_requests))"
+    )
 
 
 def _require_empty(conn: Connection) -> None:
@@ -152,10 +182,19 @@ def _copy_table(source: sqlite3.Connection, target: Connection, table: str) -> i
 
     names = ", ".join(columns)
     query = f"SELECT {names} FROM {table}"  # noqa: S608
-    rows = [
-        tuple(_convert(value, types[column]) for column, value in zip(columns, row, strict=True))
-        for row in source.execute(query)
-    ]
+
+    def convert(row: tuple[Any, ...]) -> Iterator[Any]:
+        for column, value in zip(columns, row, strict=True):
+            try:
+                yield _convert(value, types[column])
+            except TypeError, ValueError, OverflowError:
+                msg = (
+                    f"{table}.{column} should hold a number, but holds {value!r} in the row that "
+                    f"starts with {row[0]!r}. Nothing was copied. Correct it in the SQLite file."
+                )
+                raise CopyError(msg) from None
+
+    rows = [tuple(convert(row)) for row in source.execute(query)]
     marks = ", ".join("?" for _ in columns)
     if rows:
         target.executemany(
@@ -177,13 +216,24 @@ def _convert(value: Any, data_type: str) -> Any:
         text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
         # The one character that Postgres text cannot hold.
         return text.replace("\x00", "")
-    return float(value) if data_type == "double precision" else int(value)
+    number = float(value)
+    if data_type == "double precision":
+        return number
+    if not number.is_integer():
+        raise ValueError(value)
+    # Not int(number): a float cannot hold every large whole number.
+    return int(value)
 
 
 def _continue_numbering(source: sqlite3.Connection, target: Connection) -> None:
     """Go on from the last number SQLite gave out, so that a deleted row's is not used again."""
-    for table, last in source.execute("SELECT name, seq FROM sqlite_sequence WHERE seq > 0"):
-        target.execute("SELECT setval(pg_get_serial_sequence(?, 'id'), ?)", (table, last))
+    # The file can also hold numbers of tables that only older releases used.
+    for table, last in source.execute("SELECT name, seq FROM sqlite_sequence").fetchall():
+        if table not in USER_TABLES:
+            continue
+        [highest] = source.execute(f"SELECT MAX(id) FROM {table}").fetchone()  # noqa: S608
+        if used := max(int(last or 0), int(highest or 0)):
+            target.execute("SELECT setval(pg_get_serial_sequence(?, 'id'), ?)", (table, used))
 
 
 def _say(text: str) -> None:
@@ -204,6 +254,9 @@ def main() -> int:
             counts = copy_to_postgres(Path(os.environ.get("CONFIG_DIR", "/config")), target)
     except (CopyError, DatabaseError, OSError, ValueError) as exc:
         _say(f"Error: {exc}")
+        return 1
+    except sqlite3.Error as exc:
+        _say(f"Error: The SQLite data could not be read: {exc}")
         return 1
     for table, count in counts.items():
         _say(f"{table}: {count} row(s)")
