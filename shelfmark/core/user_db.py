@@ -19,6 +19,7 @@ from shelfmark.core.database import (
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.migrations import migrate
 from shelfmark.core.models import QueueStatus
+from shelfmark.core.request_helpers import now_utc_iso
 from shelfmark.core.request_validation import (
     DELIVERY_STATE_NONE,
     RequestStatus,
@@ -37,14 +38,7 @@ logger = setup_logger(__name__)
 USER_CACHE_TTL_SECONDS = 5.0
 _USER_CACHE_MAX_ENTRIES = 256
 _UNSET: object = object()
-
-
-def _require_loaded_user(user: dict[str, Any] | None) -> dict[str, Any]:
-    """Return a loaded user row or raise when the DB insert result is inconsistent."""
-    if user is None:
-        msg = "Failed to load newly created user"
-        raise RuntimeError(msg)
-    return user
+_NO_LIMIT = 2**63 - 1
 
 
 # Where a reopened request remembers the release that failed for it, in ``book_data`` beside
@@ -193,12 +187,13 @@ class UserDB:
             raise ValueError(msg)
         try:
             with self._db.write() as conn:
-                cursor = conn.execute(
+                row = conn.execute(
                     """INSERT INTO users (
                            username, email, display_name, password_hash, oidc_subject, auth_source,
                            role, session_nonce, avatar_url
                        )
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       RETURNING *""",
                     (
                         username,
                         email,
@@ -210,10 +205,8 @@ class UserDB:
                         new_session_nonce(),
                         avatar_url,
                     ),
-                )
-                created_user = _require_loaded_user(
-                    self._get_user_by_id(conn, int(cursor.lastrowid or 0))
-                )
+                ).fetchone()
+                created_user = dict(row)
         except ConstraintError as e:
             msg = f"User already exists: {e}"
             raise ValueError(msg) from e
@@ -454,7 +447,7 @@ class UserDB:
         delivery_state: str = DELIVERY_STATE_NONE,
         delivery_updated_at: str | None = None,
     ) -> dict[str, Any]:
-        cursor = conn.execute(
+        row = conn.execute(
             """
             INSERT INTO download_requests (
                 user_id,
@@ -473,6 +466,7 @@ class UserDB:
                 delivery_updated_at
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING *
             """,
             (
                 user_id,
@@ -490,15 +484,10 @@ class UserDB:
                 reviewed_at,
                 delivery_updated_at,
             ),
-        )
-        request_id = cursor.lastrowid
-        row = conn.execute(
-            "SELECT * FROM download_requests WHERE id = ?",
-            (request_id,),
         ).fetchone()
         parsed = self._parse_request_row(row)
         if parsed is None:
-            msg = f"Request {request_id} not found after creation"
+            msg = "The new request was not returned"
             raise ValueError(msg)
         return parsed
 
@@ -610,15 +599,12 @@ class UserDB:
             query += " WHERE " + " AND ".join(where_clauses)
         query += " ORDER BY created_at DESC, id DESC"
 
-        if limit is not None:
-            query += " LIMIT ?"
-            params.append(int(limit))
-            if offset:
-                query += " OFFSET ?"
-                params.append(offset)
-        elif offset:
-            query += " LIMIT -1 OFFSET ?"
-            params.append(offset)
+        if limit is not None or offset:
+            # SQLite has no OFFSET without LIMIT, and Postgres refuses the negative numbers that
+            # SQLite reads as "no limit" and "from the start".
+            query += " LIMIT ? OFFSET ?"
+            limit = _NO_LIMIT if limit is None or limit < 0 else min(limit, _NO_LIMIT)
+            params += [limit, min(max(offset, 0), _NO_LIMIT)]
 
         with self._db.read() as conn:
             rows = conn.execute(query, params).fetchall()
@@ -895,10 +881,10 @@ class UserDB:
                 conn.execute(
                     """
                     INSERT INTO rejected_request_hidden (request_id, hidden_at)
-                    VALUES (?, datetime('now'))
+                    VALUES (?, ?)
                     ON CONFLICT(request_id) DO NOTHING
                     """,
-                    (request_id,),
+                    (request_id, now_utc_iso()),
                 )
             else:
                 conn.execute(

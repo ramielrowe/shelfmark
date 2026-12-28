@@ -109,6 +109,28 @@ def test_added_counts_completed_downloads_by_format_and_window(env):
     assert added["total_30d"] == 5
 
 
+def test_a_week_ends_to_the_second(env):
+    second = 1 / (24 * 60 * 60)
+    _history(env, "just in", "ebook", "complete", age_days=7)
+    _history(env, "just out", "ebook", "complete", age_days=7 + second)
+
+    assert stats.collect(env[3], now=NOW)["added"]["total_7d"] == 1
+
+
+def test_the_time_a_download_really_gets_is_compared_as_time(env):
+    """Text such as "2026-10-01 12:00:00" would sort before the "T" of the cutoff."""
+    _db, history, _user, database = env
+    _history(env, "a", "ebook", "active")
+    history.finalize_download(task_id="a", final_status="complete")
+    ended = datetime.fromisoformat(history.get_by_task_id("a")["terminal_at"])
+
+    def added(now):
+        return stats.collect(database, now=now)["added"]["total_7d"]
+
+    assert added(ended + timedelta(days=7)) == 1
+    assert added(ended + timedelta(days=7, seconds=1)) == 0
+
+
 def test_added_ignores_unfinished_and_failed_downloads(env):
     _history(env, "x1", "ebook", "error", age_days=1, message="boom")
     _history(env, "x2", "ebook", "cancelled", age_days=1)
