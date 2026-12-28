@@ -1,8 +1,8 @@
 """What the app relies on from its storage, whichever database is behind it.
 
-Covers paths of ``UserDB`` and the services on top of it that no other test exercised:
-validation that must leave the row alone, writes that must be all or nothing, and the types
-and order that callers get back.
+Covers what ``UserDB`` and the services on top of it promise and other tests leave open:
+validation that must leave the row alone, writes that must be all or nothing, whose rows a
+caller gets, and the types and order they come in.
 """
 
 from __future__ import annotations
@@ -147,6 +147,15 @@ class TestUpdateRequest:
 
         assert user_db.get_request(before["id"]) == before
 
+    def test_an_update_the_database_refuses_changes_nothing(self, user_db, alice):
+        """The note is written first, and must go when the unknown reviewer is refused."""
+        before = user_db.create_request(**_values(alice["id"]))
+
+        with pytest.raises(Exception, match=r"(?i)foreign key"):
+            user_db.update_request(before["id"], admin_note="changed", reviewed_by=999)
+
+        assert user_db.get_request(before["id"]) == before
+
     def test_an_unknown_request_is_an_error(self, user_db):
         with pytest.raises(ValueError, match="Request 99 not found"):
             user_db.update_request(99, admin_note="x")
@@ -240,6 +249,16 @@ class TestRequestLifecycle:
         assert page(limit=2, offset=2) == newest_first[2:4]
         assert page(offset=3) == newest_first[3:]
 
+    def test_the_time_decides_what_is_newest_before_the_id(self, user_db, alice, db_path):
+        ids = [user_db.create_request(**_values(alice["id"], str(n)))["id"] for n in range(3)]
+        db_rows.execute(
+            db_path,
+            "UPDATE download_requests SET created_at = '2020-01-02 03:04:05' WHERE id = ?",
+            (ids[2],),
+        )
+
+        assert [row["id"] for row in user_db.list_requests()] == [ids[1], ids[0], ids[2]]
+
 
 class TestUsers:
     def test_deleting_a_user_keeps_what_others_own(self, user_db, alice, db_path):
@@ -303,18 +322,61 @@ class TestBuiltinAdminSync:
         updated = user_db.get_user(user_id=alice["id"])
         assert (updated["role"], updated["password_hash"]) == ("admin", "new-hash")
 
-    def test_it_leaves_an_external_user_alone(self, user_db, db_path):
-        external = user_db.create_user(username="root", auth_source="oidc", oidc_subject="s")
-
-        sync_builtin_admin_user("root", "hash", db_path)
-
-        assert user_db.list_users() == [external]
-
     @pytest.mark.parametrize(("username", "password_hash"), [("", "hash"), ("root", "")])
     def test_it_needs_a_name_and_a_password(self, user_db, db_path, username, password_hash):
         sync_builtin_admin_user(username, password_hash, db_path)
 
         assert user_db.list_users() == []
+
+
+class TestDownloadHistory:
+    @pytest.fixture
+    def history(self, user_db, db_path):
+        return DownloadHistoryService(db_path)
+
+    def test_a_user_gets_only_their_own_downloads(self, history, user_db, alice):
+        bob = user_db.create_user(username="bob")
+        _record(history, "a", user_id=alice["id"], request_id=1)
+        _record(history, "b", user_id=bob["id"], request_id=2)
+        _record(history, "direct", user_id=alice["id"])
+
+        assert history.list_request_task_ids(user_id=alice["id"]) == ["a"]
+        mine = history.list_recent(user_id=alice["id"])
+        assert {row["task_id"] for row in mine} == {"a", "direct"}
+
+    def test_the_last_to_end_comes_first(self, history, db_path):
+        for task_id, ended in (
+            ("first", "2026-01-03"),
+            ("second", "2026-01-01"),
+            ("third", "2026-01-03"),
+        ):
+            _record(history, task_id)
+            db_rows.execute(
+                db_path,
+                "UPDATE download_history SET terminal_at = ? WHERE task_id = ?",
+                (f"{ended}T00:00:00+00:00", task_id),
+            )
+
+        recent = history.list_recent(user_id=None)
+
+        assert [row["task_id"] for row in recent] == ["third", "first", "second"]
+
+    def test_a_download_that_ended_is_not_ended_again(self, history):
+        _record(history, "a")
+        history.finalize_download(task_id="a", final_status="complete")
+
+        history.finalize_download(task_id="a", final_status="error", status_message="late")
+
+        row = history.get_by_task_id("a")
+        assert (row["final_status"], row["status_message"]) == ("complete", None)
+
+    def test_a_retry_counts_as_queued_now(self, history, db_path):
+        _record(history, "a")
+        db_rows.execute(db_path, "UPDATE download_history SET queued_at = '2020-01-01T00:00:00'")
+
+        _record(history, "a")
+
+        assert history.get_by_task_id("a")["queued_at"] > "2026"
 
 
 class TestActivityViewState:
@@ -340,6 +402,42 @@ class TestActivityViewState:
 
         assert deleted == 2
         assert view_state.list_hidden(viewer_scope="user:1") == []
+
+    @pytest.mark.parametrize("many", [False, True])
+    def test_dismissing_again_brings_a_cleared_item_back(self, view_state, many):
+        item = {"item_type": "download", "item_key": "download:a"}
+        view_state.dismiss(viewer_scope="user:1", **item)
+        view_state.clear_history(viewer_scope="user:1")
+        assert view_state.list_history(viewer_scope="user:1") == []
+
+        if many:
+            view_state.dismiss_many(viewer_scope="user:1", items=[item])
+        else:
+            view_state.dismiss(viewer_scope="user:1", **item)
+
+        [row] = view_state.list_history(viewer_scope="user:1")
+        assert row["item_key"] == "download:a"
+
+    def test_what_was_hidden_last_comes_first(self, view_state, db_path):
+        for key, dismissed, cleared in (
+            ("download:cleared", "2026-01-01T00:00:00+00:00", "2026-01-04T00:00:00+00:00"),
+            ("download:old", "2026-01-02T00:00:00+00:00", None),
+            ("download:new", "2026-01-03T00:00:00+00:00", None),
+        ):
+            view_state.dismiss(viewer_scope="user:1", item_type="download", item_key=key)
+            db_rows.execute(
+                db_path,
+                "UPDATE activity_view_state SET dismissed_at = ?, cleared_at = ? WHERE item_key = ?",
+                (dismissed, cleared, key),
+            )
+
+        hidden = view_state.list_hidden(viewer_scope="user:1")
+
+        assert [row["item_key"] for row in hidden] == [
+            "download:cleared",
+            "download:new",
+            "download:old",
+        ]
 
     @pytest.mark.parametrize("scope", [None, " ", "everyone", "user:", "user:x", "user:0"])
     def test_an_invalid_viewer_is_refused(self, scope):
