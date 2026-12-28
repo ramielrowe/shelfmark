@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, SupportsIndex, SupportsInt, TypeGuard
+from typing import TYPE_CHECKING, Any, SupportsIndex, SupportsInt, TypeGuard
 
+from shelfmark.core.database import open_database
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.models import TERMINAL_QUEUE_STATUSES
 from shelfmark.core.request_helpers import (
@@ -16,7 +15,10 @@ from shelfmark.core.request_helpers import (
     normalize_optional_text,
     now_utc_iso,
 )
-from shelfmark.core.utils import DB_BUSY_TIMEOUT_SECONDS, transform_cover_url
+from shelfmark.core.utils import transform_cover_url
+
+if TYPE_CHECKING:
+    from shelfmark.core.database import Row
 
 logger = setup_logger(__name__)
 
@@ -96,14 +98,7 @@ class DownloadHistoryService:
 
     def __init__(self, db_path: str) -> None:
         """Initialize the service with the SQLite history database path."""
-        self._db_path = db_path
-        self._lock = threading.Lock()
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, timeout=DB_BUSY_TIMEOUT_SECONDS)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+        self._db = open_database(db_path)
 
     @classmethod
     def _normalize_row_dict(cls, row: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -116,7 +111,7 @@ class DownloadHistoryService:
         return normalized
 
     @classmethod
-    def _row_to_dict(cls, row: sqlite3.Row | None) -> dict[str, Any] | None:
+    def _row_to_dict(cls, row: Row | None) -> dict[str, Any] | None:
         return cls._normalize_row_dict(dict(row) if row is not None else None)
 
     @staticmethod
@@ -310,64 +305,59 @@ class DownloadHistoryService:
         normalized_retry_payload = self._serialize_retry_payload(retry_payload)
         recorded_at = now_utc_iso()
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    """
-                INSERT INTO download_history (
-                    task_id, user_id, username, request_id,
-                    source, source_display_name,
-                    title, author, format, size, preview, content_type,
-                    origin, final_status,
-                    status_message, download_path, retry_payload,
-                    queued_at, terminal_at, downloads
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, NULL, ?, ?, ?, ?)
-                ON CONFLICT(task_id) DO UPDATE SET
-                    final_status = 'active',
-                    status_message = NULL,
-                    download_path = NULL,
-                    download_identity = NULL,
-                    retry_payload = excluded.retry_payload,
-                    terminal_at = ?,
-                    downloads = excluded.downloads,
-                    request_id = COALESCE(excluded.request_id, request_id),
-                    user_id = COALESCE(excluded.user_id, user_id),
-                    username = COALESCE(excluded.username, username),
-                    title = excluded.title,
-                    author = excluded.author,
-                    format = excluded.format,
-                    size = excluded.size,
-                    preview = excluded.preview,
-                    content_type = excluded.content_type,
-                    origin = excluded.origin,
-                    queued_at = excluded.queued_at
-                """,
-                    (
-                        normalized_task_id,
-                        normalized_user_id,
-                        normalize_optional_text(username),
-                        normalized_request_id,
-                        normalized_source,
-                        normalize_optional_text(source_display_name),
-                        normalized_title,
-                        normalize_optional_text(author),
-                        normalize_optional_text(file_format),
-                        normalize_optional_text(size),
-                        normalize_optional_text(preview),
-                        normalize_optional_text(content_type),
-                        normalized_origin,
-                        normalized_retry_payload,
-                        recorded_at,
-                        recorded_at,
-                        downloads,
-                        recorded_at,
-                    ),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+        with self._db.write() as conn:
+            conn.execute(
+                """
+            INSERT INTO download_history (
+                task_id, user_id, username, request_id,
+                source, source_display_name,
+                title, author, format, size, preview, content_type,
+                origin, final_status,
+                status_message, download_path, retry_payload,
+                queued_at, terminal_at, downloads
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, NULL, ?, ?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                final_status = 'active',
+                status_message = NULL,
+                download_path = NULL,
+                download_identity = NULL,
+                retry_payload = excluded.retry_payload,
+                terminal_at = ?,
+                downloads = excluded.downloads,
+                request_id = COALESCE(excluded.request_id, request_id),
+                user_id = COALESCE(excluded.user_id, user_id),
+                username = COALESCE(excluded.username, username),
+                title = excluded.title,
+                author = excluded.author,
+                format = excluded.format,
+                size = excluded.size,
+                preview = excluded.preview,
+                content_type = excluded.content_type,
+                origin = excluded.origin,
+                queued_at = excluded.queued_at
+            """,
+                (
+                    normalized_task_id,
+                    normalized_user_id,
+                    normalize_optional_text(username),
+                    normalized_request_id,
+                    normalized_source,
+                    normalize_optional_text(source_display_name),
+                    normalized_title,
+                    normalize_optional_text(author),
+                    normalize_optional_text(file_format),
+                    normalize_optional_text(size),
+                    normalize_optional_text(preview),
+                    normalize_optional_text(content_type),
+                    normalized_origin,
+                    normalized_retry_payload,
+                    recorded_at,
+                    recorded_at,
+                    downloads,
+                    recorded_at,
+                ),
+            )
 
     def finalize_download(
         self,
@@ -387,59 +377,50 @@ class DownloadHistoryService:
         normalized_retry_payload = self._serialize_retry_payload(retry_payload)
         effective_terminal_at = now_utc_iso()
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                cursor = conn.execute(
-                    """
-                    UPDATE download_history
-                    SET final_status = ?,
-                        status_message = ?,
-                        download_path = ?,
-                        download_identity = ?,
-                        retry_payload = COALESCE(?, retry_payload),
-                        terminal_at = ?
-                    WHERE task_id = ? AND final_status = 'active'
-                    """,
-                    (
-                        normalized_final_status,
-                        normalized_status_message,
-                        normalized_download_path,
-                        normalize_optional_text(download_identity)
-                        if normalized_download_path
-                        else None,
-                        normalized_retry_payload,
-                        effective_terminal_at,
-                        normalized_task_id,
-                    ),
+        with self._db.write() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE download_history
+                SET final_status = ?,
+                    status_message = ?,
+                    download_path = ?,
+                    download_identity = ?,
+                    retry_payload = COALESCE(?, retry_payload),
+                    terminal_at = ?
+                WHERE task_id = ? AND final_status = 'active'
+                """,
+                (
+                    normalized_final_status,
+                    normalized_status_message,
+                    normalized_download_path,
+                    normalize_optional_text(download_identity)
+                    if normalized_download_path
+                    else None,
+                    normalized_retry_payload,
+                    effective_terminal_at,
+                    normalized_task_id,
+                ),
+            )
+            rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
+            if rowcount < 1:
+                logger.warning(
+                    "finalize_download: no active row found for task_id=%s (may have been missed at queue time)",
+                    normalized_task_id,
                 )
-                rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
-                if rowcount < 1:
-                    logger.warning(
-                        "finalize_download: no active row found for task_id=%s (may have been missed at queue time)",
-                        normalized_task_id,
-                    )
-                conn.commit()
-            finally:
-                conn.close()
 
     def get_by_task_id(self, task_id: str) -> dict[str, Any] | None:
         """Return a persisted download row for the given task id."""
         normalized_task_id = _normalize_task_id(task_id)
-        conn = self._connect()
-        try:
+        with self._db.read() as conn:
             row = conn.execute(
                 "SELECT * FROM download_history WHERE task_id = ?",
                 (normalized_task_id,),
             ).fetchone()
             return self._row_to_dict(row)
-        finally:
-            conn.close()
 
     def list_active(self) -> list[dict[str, Any]]:
         """Return every row still marked active, oldest first."""
-        conn = self._connect()
-        try:
+        with self._db.read() as conn:
             rows = conn.execute(
                 "SELECT * FROM download_history WHERE final_status = 'active' ORDER BY id"
             ).fetchall()
@@ -449,31 +430,23 @@ class DownloadHistoryService:
                 if normalized is not None:
                     result.append(normalized)
             return result
-        finally:
-            conn.close()
 
     def list_completed_request_ids(self) -> set[int]:
         """Return the id of every request that has a download that finished."""
-        conn = self._connect()
-        try:
+        with self._db.read() as conn:
             rows = conn.execute(
                 "SELECT DISTINCT request_id FROM download_history "
                 "WHERE request_id IS NOT NULL AND final_status = 'complete'"
             ).fetchall()
             return {int(row["request_id"]) for row in rows}
-        finally:
-            conn.close()
 
     def list_request_ids(self) -> set[int]:
         """Return the id of every request that has at least one download row."""
-        conn = self._connect()
-        try:
+        with self._db.read() as conn:
             rows = conn.execute(
                 "SELECT DISTINCT request_id FROM download_history WHERE request_id IS NOT NULL"
             ).fetchall()
             return {int(row["request_id"]) for row in rows}
-        finally:
-            conn.close()
 
     def list_request_task_ids(self, *, user_id: int) -> list[str]:
         """Return the task ids of every request-linked download owned by ``user_id``.
@@ -482,15 +455,12 @@ class DownloadHistoryService:
         against this set, which also confines the lookup to the user's own downloads.
         """
         normalized_user_id = normalize_optional_positive_int(user_id, "user_id")
-        conn = self._connect()
-        try:
+        with self._db.read() as conn:
             rows = conn.execute(
                 "SELECT task_id FROM download_history WHERE user_id = ? AND request_id IS NOT NULL",
                 (normalized_user_id,),
             ).fetchall()
             return [str(row["task_id"]) for row in rows]
-        finally:
-            conn.close()
 
     def list_recent(
         self,
@@ -509,8 +479,7 @@ class DownloadHistoryService:
         query += " ORDER BY terminal_at DESC, id DESC LIMIT ?"
         params.append(normalized_limit)
 
-        conn = self._connect()
-        try:
+        with self._db.read() as conn:
             rows = conn.execute(query, params).fetchall()
             result: list[dict[str, Any]] = []
             for row in rows:
@@ -518,5 +487,3 @@ class DownloadHistoryService:
                 if normalized is not None:
                     result.append(normalized)
             return result
-        finally:
-            conn.close()

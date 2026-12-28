@@ -1,0 +1,145 @@
+"""How the app reaches its own database: users, requests, download history, activity state.
+
+Storage classes such as ``UserDB`` are written against ``Database`` and never open a connection
+themselves. ``read()`` is for queries. ``write()`` is one transaction that is saved when the
+block ends and undone if it raises, and only one runs at a time, so a check made inside the
+block still holds when the block writes.
+
+Neither may be entered inside a ``write()`` of the same database: pass the connection on
+instead.
+
+Not for databases Shelfmark only reads from, such as a Calibre library.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from contextlib import closing, contextmanager
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator, Sequence
+    from contextlib import AbstractContextManager
+
+# How long a connection waits for another writer before it raises. SQLite's own default is
+# 5 s, which a start-up migration or a restart reconcile can outlast when a backup or a second
+# process holds the file.
+BUSY_TIMEOUT_SECONDS = 30
+
+
+class Row(Protocol):
+    """One result row: its columns by name or position, and ``dict(row)``."""
+
+    def keys(self) -> Iterable[str]:
+        """Return the column names, in order."""
+        ...
+
+    def __getitem__(self, key: Any, /) -> Any:
+        """Return a column by name or position."""
+        ...
+
+
+class Cursor(Protocol):
+    """The outcome of one statement."""
+
+    @property
+    def rowcount(self) -> int:
+        """How many rows the statement changed."""
+        ...
+
+    @property
+    def lastrowid(self) -> int | None:
+        """The id SQLite gave the last row inserted."""
+        ...
+
+    def fetchone(self) -> Any:
+        """Return the next ``Row``, or None when there is none."""
+        ...
+
+    def fetchall(self) -> list[Any]:
+        """Return every remaining ``Row``."""
+        ...
+
+
+class Connection(Protocol):
+    """What storage code may do with a connection. Values are always passed as ``?``."""
+
+    def execute(self, sql: str, parameters: Sequence[Any] = ..., /) -> Cursor:
+        """Run one statement."""
+        ...
+
+    def executemany(self, sql: str, parameters: Iterable[Sequence[Any]], /) -> Cursor:
+        """Run one statement once for each set of values."""
+        ...
+
+
+class Database(Protocol):
+    """A database the app keeps its own data in."""
+
+    def read(self) -> AbstractContextManager[Connection]:
+        """Open a connection for queries. It cannot write."""
+        ...
+
+    def write(self) -> AbstractContextManager[Connection]:
+        """Open a transaction: saved when the block ends, undone if it raises."""
+        ...
+
+    def prepare(self) -> None:
+        """Set the database up for use. Called once at start-up, before any tables exist."""
+        ...
+
+
+class SqliteDatabase:
+    """The app's data in a SQLite file."""
+
+    def __init__(self, path: str) -> None:
+        """Use the file at ``path``, which is created when it is first opened."""
+        self.path = path
+        # Threads queue here rather than in SQLite, whose own wait polls with a growing delay.
+        self._write_lock = threading.Lock()
+
+    def _connect(self) -> sqlite3.Connection:
+        # isolation_level=None: transactions begin where write() says, not at the first change.
+        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    @contextmanager
+    def read(self) -> Iterator[Connection]:
+        """Open a connection for queries. It cannot write."""
+        with closing(self._connect()) as conn:
+            conn.execute("PRAGMA query_only = ON")
+            yield conn
+
+    @contextmanager
+    def write(self) -> Iterator[Connection]:
+        """Open a transaction: saved when the block ends, undone if it raises."""
+        with self._write_lock, closing(self._connect()) as conn:
+            # IMMEDIATE takes SQLite's write lock before the block reads anything, so that
+            # another process cannot change what the block has checked.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.rollback()
+                raise
+            conn.commit()
+
+    def prepare(self) -> None:
+        """Switch the file to WAL, so that readers and the writer do not block each other."""
+        with self._write_lock, closing(self._connect()) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+
+
+def open_database(path: str) -> Database:
+    """Return the app database kept at ``path``."""
+    return SqliteDatabase(path)
+
+
+def run_script(conn: Connection, script: str) -> None:
+    """Run several statements, each ending in ``;`` at the end of a line, in one transaction."""
+    for statement in script.split(";\n"):
+        if statement.strip():
+            conn.execute(statement)

@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import sqlite3
-import threading
 from typing import Any
 
+from shelfmark.core.database import open_database
 from shelfmark.core.request_helpers import now_utc_iso
-from shelfmark.core.utils import DB_BUSY_TIMEOUT_SECONDS
 
 VALID_ACTIVITY_ITEM_TYPES = frozenset({"download", "request"})
 ADMIN_VIEWER_SCOPE = "admin:shared"
@@ -79,14 +77,7 @@ class ActivityViewStateService:
 
     def __init__(self, db_path: str) -> None:
         """Initialize the service with the SQLite state database path."""
-        self._db_path = db_path
-        self._lock = threading.Lock()
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, timeout=DB_BUSY_TIMEOUT_SECONDS)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+        self._db = open_database(db_path)
 
     def list_hidden(
         self,
@@ -109,12 +100,9 @@ class ActivityViewStateService:
             query += "\nLIMIT ?"
             params.append(normalized_limit)
 
-        conn = self._connect()
-        try:
+        with self._db.read() as conn:
             rows = conn.execute(query, params).fetchall()
             return [dict(row) for row in rows]
-        finally:
-            conn.close()
 
     def list_history(
         self,
@@ -128,8 +116,7 @@ class ActivityViewStateService:
         normalized_limit = max(1, min(int(limit), 5000))
         normalized_offset = max(0, int(offset))
 
-        conn = self._connect()
-        try:
+        with self._db.read() as conn:
             rows = conn.execute(
                 """
                 SELECT item_type, item_key, dismissed_at
@@ -143,8 +130,6 @@ class ActivityViewStateService:
                 (normalized_scope, normalized_limit, normalized_offset),
             ).fetchall()
             return [dict(row) for row in rows]
-        finally:
-            conn.close()
 
     def dismiss(
         self,
@@ -159,30 +144,25 @@ class ActivityViewStateService:
         normalized_key = _normalize_item_key(item_key, item_type=normalized_type)
         dismissed_at = now_utc_iso()
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                cursor = conn.execute(
-                    """
-                    INSERT INTO activity_view_state (
-                        viewer_scope,
-                        item_type,
-                        item_key,
-                        dismissed_at,
-                        cleared_at
-                    )
-                    VALUES (?, ?, ?, ?, NULL)
-                    ON CONFLICT(viewer_scope, item_type, item_key) DO UPDATE SET
-                        dismissed_at = excluded.dismissed_at,
-                        cleared_at = NULL
-                    """,
-                    (normalized_scope, normalized_type, normalized_key, dismissed_at),
+        with self._db.write() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO activity_view_state (
+                    viewer_scope,
+                    item_type,
+                    item_key,
+                    dismissed_at,
+                    cleared_at
                 )
-                conn.commit()
-                rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
-                return max(rowcount, 0)
-            finally:
-                conn.close()
+                VALUES (?, ?, ?, ?, NULL)
+                ON CONFLICT(viewer_scope, item_type, item_key) DO UPDATE SET
+                    dismissed_at = excluded.dismissed_at,
+                    cleared_at = NULL
+                """,
+                (normalized_scope, normalized_type, normalized_key, dismissed_at),
+            )
+            rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
+            return max(rowcount, 0)
 
     def dismiss_many(
         self,
@@ -210,100 +190,80 @@ class ActivityViewStateService:
             return 0
 
         dismissed_at = now_utc_iso()
-        with self._lock:
-            conn = self._connect()
-            try:
-                total = 0
-                for normalized_type, normalized_key in normalized_items:
-                    cursor = conn.execute(
-                        """
-                        INSERT INTO activity_view_state (
-                            viewer_scope,
-                            item_type,
-                            item_key,
-                            dismissed_at,
-                            cleared_at
-                        )
-                        VALUES (?, ?, ?, ?, NULL)
-                        ON CONFLICT(viewer_scope, item_type, item_key) DO UPDATE SET
-                            dismissed_at = excluded.dismissed_at,
-                            cleared_at = NULL
-                        """,
-                        (
-                            normalized_scope,
-                            normalized_type,
-                            normalized_key,
-                            dismissed_at,
-                        ),
+        with self._db.write() as conn:
+            total = 0
+            for normalized_type, normalized_key in normalized_items:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO activity_view_state (
+                        viewer_scope,
+                        item_type,
+                        item_key,
+                        dismissed_at,
+                        cleared_at
                     )
-                    rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
-                    total += max(rowcount, 0)
-                conn.commit()
-                return total
-            finally:
-                conn.close()
+                    VALUES (?, ?, ?, ?, NULL)
+                    ON CONFLICT(viewer_scope, item_type, item_key) DO UPDATE SET
+                        dismissed_at = excluded.dismissed_at,
+                        cleared_at = NULL
+                    """,
+                    (
+                        normalized_scope,
+                        normalized_type,
+                        normalized_key,
+                        dismissed_at,
+                    ),
+                )
+                rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
+                total += max(rowcount, 0)
+            return total
 
     def clear_history(self, *, viewer_scope: str) -> int:
         """Mark all dismissed items as cleared for a viewer."""
         normalized_scope = normalize_viewer_scope(viewer_scope)
         cleared_at = now_utc_iso()
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                cursor = conn.execute(
-                    """
-                    UPDATE activity_view_state
-                    SET cleared_at = ?
-                    WHERE viewer_scope = ?
-                      AND dismissed_at IS NOT NULL
-                      AND cleared_at IS NULL
-                    """,
-                    (cleared_at, normalized_scope),
-                )
-                conn.commit()
-                rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
-                return max(rowcount, 0)
-            finally:
-                conn.close()
+        with self._db.write() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE activity_view_state
+                SET cleared_at = ?
+                WHERE viewer_scope = ?
+                  AND dismissed_at IS NOT NULL
+                  AND cleared_at IS NULL
+                """,
+                (cleared_at, normalized_scope),
+            )
+            rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
+            return max(rowcount, 0)
 
     def clear_item_for_all_viewers(self, *, item_type: str, item_key: str) -> int:
         """Delete a dismissed item record for every viewer."""
         normalized_type = _normalize_item_type(item_type)
         normalized_key = _normalize_item_key(item_key, item_type=normalized_type)
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                cursor = conn.execute(
-                    """
-                    DELETE FROM activity_view_state
-                    WHERE item_type = ? AND item_key = ?
-                    """,
-                    (normalized_type, normalized_key),
-                )
-                conn.commit()
-                rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
-                return max(rowcount, 0)
-            finally:
-                conn.close()
+        with self._db.write() as conn:
+            cursor = conn.execute(
+                """
+                DELETE FROM activity_view_state
+                WHERE item_type = ? AND item_key = ?
+                """,
+                (normalized_type, normalized_key),
+            )
+            rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
+            return max(rowcount, 0)
 
     def delete_viewer_scope(self, *, viewer_scope: str) -> int:
         """Delete all activity-view state rows for a viewer scope."""
         normalized_scope = normalize_viewer_scope(viewer_scope)
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                cursor = conn.execute(
-                    "DELETE FROM activity_view_state WHERE viewer_scope = ?",
-                    (normalized_scope,),
-                )
-                conn.commit()
-                rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
-                return max(rowcount, 0)
-            finally:
-                conn.close()
+        with self._db.write() as conn:
+            cursor = conn.execute(
+                "DELETE FROM activity_view_state WHERE viewer_scope = ?",
+                (normalized_scope,),
+            )
+            rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
+            return max(rowcount, 0)
 
     def delete_items(self, *, item_type: str, item_keys: list[str]) -> int:
         """Delete multiple dismissed item records for a given item type."""
@@ -314,15 +274,10 @@ class ActivityViewStateService:
         if not normalized_keys:
             return 0
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                cursor = conn.executemany(
-                    "DELETE FROM activity_view_state WHERE item_type = ? AND item_key = ?",
-                    [(normalized_type, normalized_key) for normalized_key in normalized_keys],
-                )
-                conn.commit()
-                rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
-                return max(rowcount, 0)
-            finally:
-                conn.close()
+        with self._db.write() as conn:
+            cursor = conn.executemany(
+                "DELETE FROM activity_view_state WHERE item_type = ? AND item_key = ?",
+                [(normalized_type, normalized_key) for normalized_key in normalized_keys],
+            )
+            rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
+            return max(rowcount, 0)

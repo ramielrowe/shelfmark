@@ -8,19 +8,18 @@ the file and is marked ``sqlite_only``.
 
 from __future__ import annotations
 
-import sqlite3
-from contextlib import closing
 from typing import Any
+
+from shelfmark.core.database import open_database
 
 
 def execute(db_path: str, sql: str, params: tuple[Any, ...] = ()) -> None:
     """Run one statement and commit it."""
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with open_database(db_path).write() as conn:
         conn.execute(sql, params)
 
 
 def fetch_all(db_path: str, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     """Every row a query returns, as dicts."""
-    with closing(sqlite3.connect(db_path)) as conn:
-        conn.row_factory = sqlite3.Row
-        return [dict(row) for row in conn.execute(sql, params)]
+    with open_database(db_path).read() as conn:
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]

@@ -1,0 +1,162 @@
+"""Tests for the layer the app reaches its own database through."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+
+import pytest
+
+from shelfmark.core.database import SqliteDatabase, open_database, run_script
+
+# SQLite's own default is 5000 ms. A start-up migration or a restart reconcile that meets a
+# writer for a few seconds should wait, not raise.
+_MIN_BUSY_TIMEOUT_MS = 15_000
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    return str(tmp_path / "app.db")
+
+
+@pytest.fixture
+def database(db_path):
+    database = open_database(db_path)
+    database.prepare()
+    with database.write() as conn:
+        run_script(
+            conn,
+            """
+            CREATE TABLE shelf (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+            CREATE TABLE book (
+                title TEXT NOT NULL,
+                shelf_id INTEGER REFERENCES shelf(id) ON DELETE CASCADE
+            );
+            INSERT INTO shelf (id, name) VALUES (1, 'first');
+            """,
+        )
+    return database
+
+
+def _names(database):
+    with database.read() as conn:
+        return [
+            row["name"] for row in conn.execute("SELECT name FROM shelf ORDER BY id").fetchall()
+        ]
+
+
+def test_a_row_reads_by_name_by_position_and_as_a_dict(database):
+    with database.read() as conn:
+        row = conn.execute("SELECT id, name FROM shelf").fetchone()
+
+    assert (row["name"], row[0], dict(row)) == ("first", 1, {"id": 1, "name": "first"})
+
+
+def test_a_write_is_saved_when_the_block_ends(database):
+    with database.write() as conn:
+        conn.execute("INSERT INTO shelf (id, name) VALUES (?, ?)", (2, "second"))
+
+    assert _names(database) == ["first", "second"]
+
+
+def test_a_write_is_saved_when_the_block_returns_early(database):
+    def add():
+        with database.write() as conn:
+            conn.execute("INSERT INTO shelf (id, name) VALUES (2, 'second')")
+            return "done"
+
+    assert add() == "done"
+    assert _names(database) == ["first", "second"]
+
+
+def test_a_write_that_raises_is_undone_and_does_not_block_the_next(database):
+    def add_then_fail():
+        with database.write() as conn:
+            conn.execute("INSERT INTO shelf (id, name) VALUES (2, 'second')")
+            raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError, match="stop"):
+        add_then_fail()
+    assert _names(database) == ["first"]
+
+    with database.write() as conn:
+        conn.execute("INSERT INTO shelf (id, name) VALUES (3, 'third')")
+    assert _names(database) == ["first", "third"]
+
+
+def test_a_script_that_fails_half_way_leaves_nothing_behind(database):
+    def upgrade():
+        with database.write() as conn:
+            run_script(conn, "CREATE TABLE extra (id INTEGER);\nINSERT INTO missing VALUES (1);\n")
+
+    with pytest.raises(Exception, match="missing"):
+        upgrade()
+    with database.write() as conn:
+        conn.execute("CREATE TABLE extra (id INTEGER)")
+
+
+def test_deleting_a_row_deletes_what_belongs_to_it(database):
+    with database.write() as conn:
+        conn.execute("INSERT INTO book (title, shelf_id) VALUES ('a book', 1)")
+        conn.execute("DELETE FROM shelf WHERE id = 1")
+
+    with database.read() as conn:
+        assert conn.execute("SELECT * FROM book").fetchall() == []
+
+
+def test_a_read_cannot_write(database):
+    def write_while_reading():
+        with database.read() as conn:
+            conn.execute("DELETE FROM shelf")
+
+    with pytest.raises(Exception, match=r"(?i)read.?only"):
+        write_while_reading()
+    assert _names(database) == ["first"]
+
+
+def test_a_read_does_not_see_an_unfinished_write(database):
+    with database.write() as conn:
+        conn.execute("INSERT INTO shelf (id, name) VALUES (2, 'second')")
+        assert _names(database) == ["first"]
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["one object", "one object each"])
+def test_what_a_write_has_checked_still_holds_when_it_writes(database, db_path, shared):
+    """Every thread reads the count and stores one more. An overlap would lose some."""
+    with database.write() as conn:
+        conn.execute("UPDATE shelf SET name = '0'")
+    workers = 8
+    start = threading.Barrier(workers)
+
+    def add_one():
+        own = database if shared else open_database(db_path)
+        start.wait()
+        for _ in range(5):
+            with own.write() as conn:
+                count = int(conn.execute("SELECT name FROM shelf").fetchone()["name"])
+                conn.execute("UPDATE shelf SET name = ?", (str(count + 1),))
+
+    threads = [threading.Thread(target=add_one) for _ in range(workers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert _names(database) == [str(workers * 5)]
+
+
+@pytest.mark.sqlite_only
+def test_sqlite_connections_wait_for_a_busy_writer(db_path):
+    database = SqliteDatabase(db_path)
+    for open_connection in (database.read, database.write):
+        with open_connection() as conn:
+            assert conn.execute("PRAGMA busy_timeout").fetchone()[0] >= _MIN_BUSY_TIMEOUT_MS
+
+
+@pytest.mark.sqlite_only
+def test_a_sqlite_file_is_in_wal_mode_once_prepared(database, db_path):
+    conn = sqlite3.connect(db_path)
+    try:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    finally:
+        conn.close()
