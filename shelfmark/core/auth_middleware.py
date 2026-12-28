@@ -281,6 +281,9 @@ def register_auth_middleware(
         """
         if g.get("api_key_auth"):
             return None
+        # Health must answer while the database is down, also to a signed-in browser.
+        if request.path == "/api/health":
+            return None
         try:
             revalidate_session(session, user_db=get_user_db(), auth_mode=resolve_auth_mode())
         except _OPERATIONAL_ERRORS:
