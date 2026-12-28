@@ -160,6 +160,85 @@ def test_changes_that_are_still_in_the_wal_are_copied(config_dir, target):
     assert UserDB(target).get_user(username="late") is not None
 
 
+def test_a_linked_file_is_copied_with_its_wal(config_dir, target, tmp_path_factory):
+    links = tmp_path_factory.mktemp("links")
+    for name in ("users.db", "torrent_ledger.db"):
+        (links / name).symlink_to(config_dir / name)
+    with closing(sqlite3.connect(config_dir / "users.db")) as left_open:
+        left_open.execute("INSERT INTO users (username) VALUES ('late')")
+        left_open.commit()
+
+        copy_to_postgres(links, target)
+
+    assert UserDB(target).get_user(username="late") is not None
+    assert len(_rows(target, "torrent_ledger")) == 1
+
+
+def test_a_change_that_was_cut_off_is_undone(config_dir, target):
+    """Without WAL, the journal holds what the file must go back to."""
+    with closing(sqlite3.connect(config_dir / "users.db", isolation_level=None)) as cut_off:
+        cut_off.execute("PRAGMA journal_mode=DELETE")
+        cut_off.execute("PRAGMA cache_size=1")
+        cut_off.execute("BEGIN")
+        cut_off.execute("UPDATE users SET username = 'half-' || id")
+        cut_off.execute("CREATE TABLE filler (text)")
+        cut_off.executemany("INSERT INTO filler VALUES (?)", [("x" * 5000,)] * 200)
+        assert (config_dir / "users.db-journal").stat().st_size > 512
+
+        copy_to_postgres(config_dir, target)
+
+    assert [user["username"] for user in UserDB(target).list_users()] == ["admin", "Älice"]
+
+
+def test_a_file_that_changes_meanwhile_is_refused(config_dir, target, monkeypatch):
+    copyfile = command.shutil.copyfile
+
+    def copy_while_the_app_writes(source, destination):
+        copyfile(source, destination)
+        _execute(config_dir, "INSERT INTO users (username) VALUES ('late')")
+
+    monkeypatch.setattr(command.shutil, "copyfile", copy_while_the_app_writes)
+
+    with pytest.raises(CopyError, match="changed while it was being copied"):
+        copy_to_postgres(config_dir, target)
+
+
+def test_a_file_from_an_older_release_is_copied(config_dir, target):
+    """Releases up to 1.1 had two more tables with numbers of their own."""
+    for table in ("activity_log", "activity_dismissals"):
+        _execute(config_dir, f"CREATE TABLE {table} (id INTEGER PRIMARY KEY AUTOINCREMENT, x)")
+        _execute(config_dir, f"INSERT INTO {table} (x) VALUES (1)")
+
+    assert copy_to_postgres(config_dir, target)["users"] == 2
+
+
+def test_rows_that_arrive_changed_undo_the_copy(config_dir, target):
+    UserDB(target).initialize()
+    with target.write() as conn:
+        conn.execute(
+            "CREATE FUNCTION shout() RETURNS trigger LANGUAGE plpgsql AS "
+            "$$ BEGIN NEW.username = upper(NEW.username); RETURN NEW; END $$"
+        )
+        conn.execute(
+            "CREATE TRIGGER shout BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION shout()"
+        )
+
+    with pytest.raises(CopyError, match="did not arrive as they were sent"):
+        copy_to_postgres(config_dir, target)
+
+    assert _rows(target, "users") == []
+
+
+@pytest.mark.parametrize("value", ["'many'", "2.5", "9e999"])
+def test_a_number_that_is_not_one_is_named(config_dir, target, value):
+    _execute(config_dir, f"UPDATE download_history SET downloads = {value}")
+
+    with pytest.raises(CopyError, match=r"download_history\.downloads should hold a number"):
+        copy_to_postgres(config_dir, target)
+
+    assert _rows(target, "users") == []
+
+
 def test_a_database_with_data_is_refused_and_left_alone(config_dir, target):
     users = UserDB(target)
     users.initialize()
@@ -182,12 +261,23 @@ def test_a_failure_part_way_leaves_postgres_empty(config_dir, target, monkeypatc
     assert _rows(target, "users") == []
 
 
-def test_what_sqlite_tolerates_and_postgres_does_not(config_dir, target):
+def test_what_sqlite_tolerates_and_postgres_does_not(config_dir, target, capsys):
     _execute(config_dir, "UPDATE users SET email = 'nul' || char(0) || 'l' WHERE id = 1")
     _execute(config_dir, "UPDATE users SET display_name = CAST(x'ff41' AS TEXT) WHERE id = 1")
     _execute(config_dir, "UPDATE download_history SET size = x'3132', user_id = 99")
     _execute(config_dir, "UPDATE download_requests SET user_id = 99 WHERE id = 1")
     _execute(config_dir, "UPDATE download_requests SET reviewed_by = 99 WHERE id = 2")
+    for scope, item_type, key in (
+        ("user:99", "download", "download:task-1"),
+        ("user:2", "request", "request:1"),
+        ("user:2", "request", "request:2"),
+    ):
+        _execute(
+            config_dir,
+            "INSERT INTO activity_view_state (viewer_scope, item_type, item_key, dismissed_at) "
+            "VALUES (?, ?, ?, 'then')",
+            (scope, item_type, key),
+        )
 
     copy_to_postgres(config_dir, target)
 
@@ -198,6 +288,13 @@ def test_what_sqlite_tolerates_and_postgres_does_not(config_dir, target):
     assert (download["size"], download["user_id"]) == ("12", None)
     [request] = _rows(target, "download_requests")
     assert (request["id"], request["reviewed_by"]) == (2, None)
+    assert {
+        (row["viewer_scope"], row["item_key"]) for row in _rows(target, "activity_view_state")
+    } == {("user:2", "download:task-1"), ("user:2", "request:2")}
+    said = capsys.readouterr().out
+    assert "Left out 1 row(s) of download_requests" in said
+    assert "Cleared download_requests.reviewed_by in 1 row(s)" in said
+    assert "Cleared download_history.user_id in 1 row(s)" in said
 
 
 class TestCommand:
@@ -218,6 +315,14 @@ class TestCommand:
         assert command.main() == 1
         assert "users.db does not exist" in capsys.readouterr().out
         assert list(tmp_path.iterdir()) == []
+
+    def test_it_says_when_the_file_is_not_a_database(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / "users.db").write_bytes(b"not a database " * 1000)
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("DATABASE_URL", fresh_database_url("copy"))
+
+        assert command.main() == 1
+        assert "file is not a database" in capsys.readouterr().out
 
     def test_it_needs_a_url(self, monkeypatch, capsys):
         monkeypatch.delenv("DATABASE_URL", raising=False)

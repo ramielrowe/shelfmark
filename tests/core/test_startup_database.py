@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 _START = """
 import os
 exec(os.environ.get("BEFORE", ""))
@@ -64,3 +66,14 @@ def test_postgres_that_cannot_be_reached_stops_the_app(tmp_path):
     assert "ACCOUNTS" not in started.stdout
     assert "Shelfmark cannot start without its database" in started.stderr
     assert "s3cret" not in started.stdout + started.stderr
+
+
+@pytest.mark.skipif(not os.environ.get("SHELFMARK_TEST_POSTGRES"), reason="needs Postgres")
+def test_an_empty_postgres_next_to_sqlite_data_names_the_copy_command(tmp_path):
+    from tests.postgres import fresh_database_url
+
+    url = fresh_database_url("startup")
+    assert "copy_to_postgres" not in _start(tmp_path, DATABASE_URL=url).stdout
+
+    (tmp_path / "users.db").touch()
+    assert "copy_to_postgres" in _start(tmp_path, DATABASE_URL=url).stdout
