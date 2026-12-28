@@ -12,6 +12,7 @@ import pytest
 from shelfmark.core import stats
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.user_db import UserDB
+from tests.core import db_rows
 
 NOW = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 
@@ -47,10 +48,9 @@ def _history(env, task, content_type, status, *, age_days=0.0, message=None):
     if status != "active":
         history.finalize_download(task_id=task, final_status=status, status_message=message)
     stamp = (NOW - timedelta(days=age_days)).isoformat()
-    conn = sqlite3.connect(path)
-    conn.execute("UPDATE download_history SET terminal_at = ? WHERE task_id = ?", (stamp, task))
-    conn.commit()
-    conn.close()
+    db_rows.execute(
+        path, "UPDATE download_history SET terminal_at = ? WHERE task_id = ?", (stamp, task)
+    )
 
 
 def _request(env, content_type="ebook", *, status="pending", delivery="none"):
@@ -62,13 +62,11 @@ def _request(env, content_type="ebook", *, status="pending", delivery="none"):
         policy_mode="request_book",
         book_data={"title": "t", "provider": "hardcover", "provider_id": str(id(object()))},
     )
-    conn = sqlite3.connect(env[3])
-    conn.execute(
+    db_rows.execute(
+        env[3],
         "UPDATE download_requests SET status = ?, delivery_state = ? WHERE id = ?",
         (status, delivery, row["id"]),
     )
-    conn.commit()
-    conn.close()
 
 
 def test_an_empty_database_reports_zeroes(env):
@@ -175,6 +173,7 @@ def test_an_error_without_a_message_is_a_failure(env):
     assert stats.collect(env[3], now=NOW)["errors"]["failed_7d"] == 1
 
 
+@pytest.mark.sqlite_only
 def test_the_database_is_opened_read_only(env, monkeypatch):
     opened = []
     real = sqlite3.connect

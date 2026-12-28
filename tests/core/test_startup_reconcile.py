@@ -6,7 +6,6 @@ the request "queued" with nothing working on either, and nothing ever revisits t
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -16,6 +15,7 @@ from shelfmark.core.activity_routes import _build_download_status_from_db
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.requests_service import sync_delivery_states_from_queue_status
 from shelfmark.core.user_db import UserDB
+from tests.core import db_rows
 
 NOW = datetime(2026, 9, 30, 12, 0, tzinfo=UTC)
 
@@ -80,12 +80,11 @@ def _download(
     )
     if final_status != "active":
         history.finalize_download(task_id=task_id, final_status=final_status, status_message="x")
-    conn = sqlite3.connect(path)
-    conn.execute(
-        "UPDATE download_history SET queued_at = ? WHERE task_id = ?", (_stamp(hours_ago), task_id)
+    db_rows.execute(
+        path,
+        "UPDATE download_history SET queued_at = ? WHERE task_id = ?",
+        (_stamp(hours_ago), task_id),
     )
-    conn.commit()
-    conn.close()
 
 
 def _run(user_db, history, **kwargs):

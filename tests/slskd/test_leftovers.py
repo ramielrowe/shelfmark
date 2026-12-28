@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,6 +12,7 @@ from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.startup_reconcile import INTERRUPTED_MESSAGE
 from shelfmark.core.user_db import UserDB
 from shelfmark.release_sources.slskd import leftovers
+from tests.core import db_rows
 
 NOW = datetime(2026, 10, 16, 18, 0, tzinfo=UTC)
 FILES = [{"filename": "@@s\\Book\\a.mp3", "size": 5}, {"filename": "@@s\\Book\\b.mp3", "size": 7}]
@@ -60,13 +60,11 @@ def _row(env, task_id, *, status, request_id=None, age_days=0.0, files=FILES, me
     if status != "active":
         history.finalize_download(task_id=task_id, final_status=status, status_message=message)
     stamp = (NOW - timedelta(days=age_days)).isoformat(timespec="seconds")
-    conn = sqlite3.connect(db_path)
-    conn.execute(
+    db_rows.execute(
+        db_path,
         "UPDATE download_history SET queued_at = ?, terminal_at = ? WHERE task_id = ?",
         (stamp, stamp, task_id),
     )
-    conn.commit()
-    conn.close()
 
 
 def _request(env, *, status="fulfilled", delivery="none"):

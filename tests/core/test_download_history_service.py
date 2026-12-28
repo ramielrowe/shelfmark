@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import tempfile
 
+import pytest
+
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.user_db import UserDB
 
@@ -38,14 +40,7 @@ def test_record_download_stores_utc_iso_timestamps():
             origin="direct",
         )
 
-        conn = user_db._connect()
-        try:
-            row = conn.execute(
-                "SELECT queued_at, terminal_at FROM download_history WHERE task_id = ?",
-                ("task-1",),
-            ).fetchone()
-        finally:
-            conn.close()
+        row = service.get_by_task_id("task-1")
 
         assert row is not None
         assert "+00:00" in row["queued_at"]
@@ -168,6 +163,7 @@ def test_finalize_records_no_identity_without_a_path():
         assert service.get_by_task_id("release-1")["download_identity"] is None
 
 
+@pytest.mark.sqlite_only
 def test_an_existing_database_gains_the_identity_column():
     import sqlite3
 

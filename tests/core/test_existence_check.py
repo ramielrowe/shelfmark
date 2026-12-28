@@ -18,6 +18,7 @@ from shelfmark.core import auto_download, existence_check
 from shelfmark.core.existence_match import find_match, search_title, titles_match
 from shelfmark.core.requests_service import reject_request
 from shelfmark.core.user_db import UserDB
+from tests.core import db_rows
 from tests.core.fakes import FakeConfig
 
 FIXTURES = Path(__file__).parent / "fixtures" / "audible_search"
@@ -365,16 +366,12 @@ class TestAfterRequest:
         assert _state(user_db, request) is None
 
         # What the admin reopen does to the row: back to pending, review undone.
-        conn = user_db._connect()
-        try:
-            conn.execute(
-                "UPDATE download_requests SET status = 'pending', reviewed_by = NULL, "
-                "reviewed_at = NULL WHERE id = ?",
-                (int(request["id"]),),
-            )
-            conn.commit()
-        finally:
-            conn.close()
+        db_rows.execute(
+            user_db.db_path,
+            "UPDATE download_requests SET status = 'pending', reviewed_by = NULL, "
+            "reviewed_at = NULL WHERE id = ?",
+            (int(request["id"]),),
+        )
         assert _pass(user_db, admin, request) == "counted"
         assert _state(user_db, request)["no_match_passes"] == 1
 

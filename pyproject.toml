@@ -69,6 +69,7 @@ addopts = [
 markers = [
     "integration: marks tests that require running services (deselect with '-m \"not integration\"')",
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "sqlite_only: marks tests of the SQLite file itself, not of what the app stores",
     "e2e: marks end-to-end tests that require the full application stack",
 ]
 

@@ -379,6 +379,7 @@ class TestSessionNonceColumn:
         db.update_user(user["id"], password_hash="new")
         assert db.get_user(user_id=user["id"])["session_nonce"] != nonce
 
+    @pytest.mark.sqlite_only
     def test_an_existing_database_is_migrated_and_backfilled(self, tmp_path):
         path = tmp_path / "users.db"
         conn = sqlite3.connect(path)
