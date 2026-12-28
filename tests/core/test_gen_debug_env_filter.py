@@ -98,6 +98,27 @@ def test_proxy_credentials_are_redacted() -> None:
     assert "NO_PROXY=localhost" in lines
 
 
+def test_database_passwords_are_redacted() -> None:
+    lines = _filtered_env_lines(
+        {
+            "PATH": "/usr/bin:/bin",
+            "DATABASE_URL": "postgresql://app:s3%2Fcret@db/books?password=s3cret&sslmode=require",
+        }
+    )
+
+    assert (
+        "DATABASE_URL=postgresql://[REDACTED]@db/books?password=[REDACTED]&sslmode=require" in lines
+    )
+
+
+def test_the_container_log_in_debug_mode_uses_the_same_filter() -> None:
+    root = Path(__file__).resolve().parents[2]
+    [bundled] = re.findall(r"^\s*(env \| .* \| sort)", (root / "genDebug.sh").read_text(), re.M)
+    [logged] = re.findall(r"^\s*(env \| .*sort)$", (root / "entrypoint.sh").read_text(), re.M)
+
+    assert logged == bundled
+
+
 def test_an_address_after_a_query_or_fragment_is_not_taken_for_credentials(
     tmp_path: Path,
 ) -> None:

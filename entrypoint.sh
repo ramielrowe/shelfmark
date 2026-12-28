@@ -592,7 +592,8 @@ if [ "$DEBUG" = "true" ] && [ "$USING_EXTERNAL_BYPASSER" != "true" ]; then
     uname -a
     ulimit -a
     df -h /tmp
-    env | sort
+    # Without secrets, as in genDebug.sh: this ends up in the container log.
+    env | grep -v -E "^[^=]*(_KEY|_SECRET|_PASSWORD|_TOKEN|_MAM_ID)[^=]*=" | sed -E 's#(://)[^/?#@[:space:]]+@#\1[REDACTED]@#g; s#([?&]password=)[^&]*#\1[REDACTED]#g' | sort
     mount
     cat /proc/cpuinfo
     echo "==========================================="
