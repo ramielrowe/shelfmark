@@ -32,6 +32,11 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
+_ledgers: dict[str, Database] = {}
+# Who owns a torrent whose row could not be updated. The row still names an earlier task, and
+# the sweep would take a torrent that a running task is using for one nobody needs.
+_unsaved_owners: dict[str, str] = {}
+
 
 def _path() -> Path:
     return CONFIG_DIR / "torrent_ledger.db"
@@ -40,9 +45,13 @@ def _path() -> Path:
 def _database() -> Database:
     if postgres_url():
         return app_database()
-    database = open_database(str(_path()))
-    with database.write() as conn:
-        run_script(conn, TORRENT_LEDGER_SQL)
+    path = _path()
+    database = _ledgers.get(str(path))
+    if database is None or not path.exists():
+        database = open_database(str(path))
+        with database.write() as conn:
+            run_script(conn, TORRENT_LEDGER_SQL)
+        _ledgers[str(path)] = database
     return database
 
 
@@ -58,7 +67,10 @@ def record(torrent_hash: str, task_id: str) -> None:
                 (torrent_hash.lower(), task_id, time.time()),
             )
     except DatabaseError as exc:
+        _unsaved_owners[torrent_hash.lower()] = task_id
         logger.warning("Could not record torrent %s in the ledger: %s", torrent_hash, exc)
+    else:
+        _unsaved_owners.pop(torrent_hash.lower(), None)
 
 
 def claim(torrent_hash: str, task_id: str) -> None:
@@ -76,7 +88,10 @@ def claim(torrent_hash: str, task_id: str) -> None:
                 (task_id, torrent_hash.lower()),
             )
     except DatabaseError as exc:
+        _unsaved_owners[torrent_hash.lower()] = task_id
         logger.warning("Could not update torrent %s in the ledger: %s", torrent_hash, exc)
+    else:
+        _unsaved_owners.pop(torrent_hash.lower(), None)
 
 
 def entries() -> dict[str, str]:
@@ -84,7 +99,7 @@ def entries() -> dict[str, str]:
     try:
         with _database().read() as conn:
             return {
-                str(row[0]): str(row[1])
+                str(row[0]): _unsaved_owners.get(str(row[0]), str(row[1]))
                 for row in conn.execute("SELECT hash, task_id FROM torrent_ledger").fetchall()
             }
     except DatabaseError as exc:
@@ -102,3 +117,6 @@ def forget(*torrent_hashes: str) -> None:
             conn.executemany("DELETE FROM torrent_ledger WHERE hash = ?", hashes)
     except DatabaseError as exc:
         logger.warning("Could not update the torrent ledger: %s", exc)
+    else:
+        for (known,) in hashes:
+            _unsaved_owners.pop(known, None)

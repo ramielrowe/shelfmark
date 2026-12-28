@@ -8,7 +8,7 @@ import time
 import pytest
 
 from shelfmark.core import postgres
-from shelfmark.core.database import app_database
+from shelfmark.core.database import DatabaseUnavailableError, app_database
 from shelfmark.core.user_db import open_user_db
 from shelfmark.download import torrent_ledger
 
@@ -16,6 +16,7 @@ from shelfmark.download import torrent_ledger
 @pytest.fixture(autouse=True)
 def _ledger_file(tmp_path, monkeypatch):
     monkeypatch.setattr(torrent_ledger, "_path", lambda: tmp_path / "torrent_ledger.db")
+    monkeypatch.setattr(torrent_ledger, "_unsaved_owners", {})
 
 
 def test_a_recorded_hash_is_kept_lower_case_with_its_task():
@@ -67,11 +68,42 @@ def test_an_unreachable_postgres_never_raises(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://app@127.0.0.1:1/shelfmark")
     monkeypatch.setattr(postgres, "_CONNECTION_TIMEOUT_SECONDS", 0.2)
 
-    torrent_ledger.record("a", "t1")
-    torrent_ledger.claim("a", "t2")
-    torrent_ledger.forget("a")
+    try:
+        torrent_ledger.record("a", "t1")
+        torrent_ledger.claim("a", "t2")
+        assert torrent_ledger.entries() == {}
+        torrent_ledger.forget("a")
+    finally:
+        app_database().close()
 
-    assert torrent_ledger.entries() == {}
+
+@pytest.mark.parametrize("take", [torrent_ledger.claim, torrent_ledger.record])
+def test_a_torrent_taken_over_in_an_outage_belongs_to_its_new_task(monkeypatch, take):
+    """Otherwise the sweep would see the task before it, and delete what this one is using."""
+    torrent_ledger.record("abc", "old")
+
+    def fail():
+        raise DatabaseUnavailableError("down")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(torrent_ledger, "_database", fail)
+        take("ABC", "new")
+        take("other", "new")
+
+    assert torrent_ledger.entries() == {"abc": "new"}
+
+    torrent_ledger.claim("abc", "newer")
+    assert torrent_ledger.entries() == {"abc": "newer"}
+
+
+@pytest.mark.sqlite_only
+def test_a_deleted_ledger_file_is_made_again(tmp_path):
+    torrent_ledger.record("a", "t1")
+    (tmp_path / "torrent_ledger.db").unlink()
+
+    torrent_ledger.record("b", "t2")
+
+    assert torrent_ledger.entries() == {"b": "t2"}
 
 
 @pytest.mark.skipif(not os.environ.get("SHELFMARK_TEST_POSTGRES"), reason="needs Postgres")
