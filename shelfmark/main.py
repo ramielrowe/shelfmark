@@ -284,7 +284,7 @@ if user_db is not None:
     try:
         from shelfmark.core import hardcover_scheduler
 
-        hardcover_scheduler.start(user_db, backend.queue_release, _user_db_path)
+        hardcover_scheduler.start(user_db, backend.queue_release, download_history_service)
     except (ImportError, RuntimeError, OSError) as exc:
         logger.warning("Failed to start Hardcover scheduler: %s", exc)
 

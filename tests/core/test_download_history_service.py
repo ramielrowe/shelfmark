@@ -181,3 +181,74 @@ def test_an_existing_database_gains_the_identity_column():
         columns = {row[1] for row in conn.execute("PRAGMA table_info(download_history)")}
         conn.close()
         assert "download_identity" in columns
+
+
+class TestQueries:
+    @pytest.fixture
+    def user_db(self, tmp_path):
+        db = UserDB(str(tmp_path / "users.db"))
+        db.initialize()
+        return db
+
+    @pytest.fixture
+    def history(self, user_db):
+        return DownloadHistoryService(user_db.db_path)
+
+    @staticmethod
+    def _request(user_db, user_id, book_data):
+        return user_db.create_request(
+            user_id=user_id,
+            content_type="ebook",
+            request_level="book",
+            policy_mode="request_book",
+            book_data=book_data,
+        )["id"]
+
+    @staticmethod
+    def _download(history, task_id, *, request_id=None, status="complete", message=None):
+        history.record_download(
+            task_id=task_id,
+            user_id=None,
+            username=None,
+            request_id=request_id,
+            source="prowlarr",
+            source_display_name=None,
+            title="A release",
+            author=None,
+            file_format=None,
+            size=None,
+            preview=None,
+            content_type="book (fiction)",
+            downloads=None,
+            origin="requested",
+        )
+        if status != "active":
+            history.finalize_download(task_id=task_id, final_status=status, status_message=message)
+
+    def test_the_latest_download_of_each_request_wins(self, history):
+        # More requests than one statement may ask about.
+        for request_id in range(1, 502):
+            self._download(history, f"first-{request_id}", request_id=request_id, status="error")
+        self._download(history, "second", request_id=501)
+
+        latest = history.latest_by_request(list(range(1, 600)))
+
+        assert len(latest) == 501
+        assert latest[1]["final_status"] == "error"
+        assert latest[501]["final_status"] == "complete"
+        assert history.latest_by_request([]) == {}
+
+    def test_requested_books_name_the_book_and_not_the_release(self, user_db, history):
+        user = user_db.create_user(username="alice")["id"]
+        wanted = self._request(user_db, user, {"provider": "hardcover", "provider_id": 42})
+        failed = self._request(user_db, user, {"provider": "hardcover", "provider_id": "43"})
+        unidentified = self._request(user_db, user, {"title": "No id"})
+        self._download(history, "wanted", request_id=wanted)
+        self._download(history, "failed", request_id=failed, status="error")
+        self._download(history, "unidentified", request_id=unidentified)
+        self._download(history, "no request")
+
+        [book] = history.list_requested_books()
+
+        assert (book["provider"], book["provider_id"]) == ("hardcover", "42")
+        assert (book["content_type"], book["final_status"]) == ("ebook", "complete")

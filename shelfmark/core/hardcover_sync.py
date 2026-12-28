@@ -8,7 +8,6 @@ carry full metadata incl. covers) and the request-service validation/dedup path.
 from __future__ import annotations
 
 import sqlite3
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -21,8 +20,7 @@ from shelfmark.core.request_policy import normalize_content_type
 from shelfmark.core.utils import transform_cover_url
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
+    from shelfmark.core.download_history_service import DownloadHistoryService
     from shelfmark.core.user_db import UserDB
     from shelfmark.metadata_providers import BookMetadata
 
@@ -231,28 +229,29 @@ def _history_timestamp(value: object) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-@contextmanager
-def _history_connection(db_path: str | None) -> Iterator[sqlite3.Connection | None]:
-    """One read connection to the history for a whole sync pass, None when there is none.
+def _requested_books(
+    history: DownloadHistoryService | None,
+) -> dict[tuple[object, str], list[dict[str, Any]]]:
+    """Downloads finished or running for a request, by the (provider, id) of the book.
 
-    The history check runs for every book on the shelf, so opening a connection per book
-    is a lot of work for a slow disk or a small board.
+    Read once for a whole sync pass: the check runs for every book on the shelf, which is a
+    lot of queries for a slow disk or a small board.
     """
-    conn: sqlite3.Connection | None = None
-    if db_path:
-        try:
-            conn = sqlite3.connect(db_path)
-        except sqlite3.Error as exc:
-            logger.debug("hardcover-sync: history dedup connection failed: %s", exc)
+    books: dict[tuple[object, str], list[dict[str, Any]]] = {}
+    if history is None:
+        return books
     try:
-        yield conn
-    finally:
-        if conn is not None:
-            conn.close()
+        rows = history.list_requested_books()
+    except sqlite3.Error as exc:
+        logger.debug("hardcover-sync: history dedup query failed: %s", exc)
+        return books
+    for row in rows:
+        books.setdefault((row["provider"], row["provider_id"]), []).append(row)
+    return books
 
 
 def _already_downloaded(
-    conn: sqlite3.Connection | None,
+    requested_books: dict[tuple[object, str], list[dict[str, Any]]],
     provider: str,
     provider_id: str,
     content_type: str,
@@ -261,10 +260,7 @@ def _already_downloaded(
 ) -> bool:
     """True when a request for this book and format has a download finished or running.
 
-    Keyed on ``download_history.request_id`` and the request's ``book_data``: the history
-    row itself holds the release's title and the source's own content label (Anna's
-    Archive writes "book (fiction)"), neither of which compares to the book. The format
-    is the request's, normalised the way requests_service stores it.
+    The format is the request's, normalised the way requests_service stores it.
 
     The request-key check in front of this covers every request the sync can see, so
     this only decides anything for a request it cannot: another user's, on a per-user
@@ -272,28 +268,13 @@ def _already_downloaded(
     older than :data:`_ACTIVE_DOWNLOAD_MAX_AGE`, so a download that broke or was lost
     does not hold the book back for good.
     """
-    if conn is None:
-        return False
     wanted = normalize_content_type(content_type)
     cutoff = (now or datetime.now(UTC)) - _ACTIVE_DOWNLOAD_MAX_AGE
-    try:
-        rows = conn.execute(
-            "SELECT h.final_status, h.terminal_at, r.content_type "
-            "FROM download_history AS h "
-            "JOIN download_requests AS r ON r.id = h.request_id "
-            "WHERE h.final_status IN ('complete', ?) "
-            "AND json_extract(r.book_data, '$.provider') = ? "
-            "AND CAST(json_extract(r.book_data, '$.provider_id') AS TEXT) = ?",
-            (ACTIVE_DOWNLOAD_STATUS, provider, str(provider_id)),
-        ).fetchall()
-    except sqlite3.Error as exc:
-        logger.debug("hardcover-sync: history dedup query failed: %s", exc)
-        return False
-    for final_status, terminal_at, request_content_type in rows:
-        if normalize_content_type(request_content_type) != wanted:
+    for row in requested_books.get((provider, str(provider_id)), []):
+        if normalize_content_type(row["content_type"]) != wanted:
             continue
-        if final_status == ACTIVE_DOWNLOAD_STATUS:
-            stamp = _history_timestamp(terminal_at)
+        if row["final_status"] == ACTIVE_DOWNLOAD_STATUS:
+            stamp = _history_timestamp(row["terminal_at"])
             if stamp is None or stamp < cutoff:
                 continue
         return True
@@ -337,7 +318,7 @@ def _fetch_status_books(provider: Any, status_id: int) -> tuple[list[BookMetadat
 def sync_wishlist(
     user_db: UserDB,
     *,
-    db_path: str | None = None,
+    history: DownloadHistoryService | None = None,
     user_id: int | None = None,
 ) -> dict[str, int]:
     """Sync configured Hardcover shelves into pending requests.
@@ -390,82 +371,82 @@ def sync_wishlist(
 
     from shelfmark.core.requests_service import RequestServiceError, create_request
 
-    with _history_connection(db_path) as history:
-        for status_id in _configured_statuses():
-            shelf, fetch_failed = _fetch_status_books(provider, status_id)
-            if fetch_failed:
-                summary["errors"] += 1
-            for book in shelf:
-                if cycle_expired():
-                    # A cycle the scheduler gave up on must not keep creating requests beside
-                    # the cycle that replaced it.
-                    logger.warning(
-                        "hardcover-sync: cycle out of time; stopping before '%s'", book.title
+    requested_books = _requested_books(history)
+    for status_id in _configured_statuses():
+        shelf, fetch_failed = _fetch_status_books(provider, status_id)
+        if fetch_failed:
+            summary["errors"] += 1
+        for book in shelf:
+            if cycle_expired():
+                # A cycle the scheduler gave up on must not keep creating requests beside
+                # the cycle that replaced it.
+                logger.warning(
+                    "hardcover-sync: cycle out of time; stopping before '%s'", book.title
+                )
+                return summary
+            provider_id = str(book.provider_id)
+            author = _primary_author(book)
+
+            for content_type in content_types:
+                if content_type in blocked_types:
+                    summary["skipped"] += 1
+                    continue
+                if (provider_id, content_type) in known_requests:
+                    summary["skipped"] += 1
+                    continue
+                if _already_downloaded(requested_books, book.provider, provider_id, content_type):
+                    summary["skipped"] += 1
+                    continue
+                if library_index.is_in_library(book, content_type):
+                    summary["in_library"] += 1
+                    logger.info(
+                        "hardcover-sync: '%s' (%s) already in library; skipping",
+                        book.title,
+                        content_type,
                     )
-                    return summary
-                provider_id = str(book.provider_id)
-                author = _primary_author(book)
+                    continue
 
-                for content_type in content_types:
-                    if content_type in blocked_types:
+                try:
+                    create_request(
+                        user_db,
+                        user_id=user_id,
+                        source_hint=None,
+                        content_type=content_type,
+                        request_level="book",
+                        policy_mode="request_book",
+                        book_data=_book_to_book_data(book, content_type),
+                        note=None,
+                    )
+                except RequestServiceError as exc:
+                    # Duplicate / max-pending / validation: treat as skip, not failure.
+                    if exc.code in {"duplicate_pending_request", "max_pending_reached"}:
                         summary["skipped"] += 1
-                        continue
-                    if (provider_id, content_type) in known_requests:
-                        summary["skipped"] += 1
-                        continue
-                    if _already_downloaded(history, book.provider, provider_id, content_type):
-                        summary["skipped"] += 1
-                        continue
-                    if library_index.is_in_library(book, content_type):
-                        summary["in_library"] += 1
-                        logger.info(
-                            "hardcover-sync: '%s' (%s) already in library; skipping",
+                    else:
+                        logger.warning(
+                            "hardcover-sync: could not add '%s' (%s): %s",
                             book.title,
                             content_type,
-                        )
-                        continue
-
-                    try:
-                        create_request(
-                            user_db,
-                            user_id=user_id,
-                            source_hint=None,
-                            content_type=content_type,
-                            request_level="book",
-                            policy_mode="request_book",
-                            book_data=_book_to_book_data(book, content_type),
-                            note=None,
-                        )
-                    except RequestServiceError as exc:
-                        # Duplicate / max-pending / validation: treat as skip, not failure.
-                        if exc.code in {"duplicate_pending_request", "max_pending_reached"}:
-                            summary["skipped"] += 1
-                        else:
-                            logger.warning(
-                                "hardcover-sync: could not add '%s' (%s): %s",
-                                book.title,
-                                content_type,
-                                exc,
-                            )
-                            summary["errors"] += 1
-                        continue
-                    except Exception:
-                        logger.exception(
-                            "hardcover-sync: unexpected error adding '%s' (%s)",
-                            book.title,
-                            content_type,
+                            exc,
                         )
                         summary["errors"] += 1
-                        continue
-
-                    known_requests.add((provider_id, content_type))
-                    summary["added"] += 1
-                    logger.info(
-                        "hardcover-sync: added %s request for '%s' by %s",
-                        content_type,
+                    continue
+                except Exception:
+                    logger.exception(
+                        "hardcover-sync: unexpected error adding '%s' (%s)",
                         book.title,
-                        author,
+                        content_type,
                     )
+                    summary["errors"] += 1
+                    continue
+
+                known_requests.add((provider_id, content_type))
+                summary["added"] += 1
+                logger.info(
+                    "hardcover-sync: added %s request for '%s' by %s",
+                    content_type,
+                    book.title,
+                    author,
+                )
 
     logger.info("hardcover-sync complete: %s", summary)
     return summary

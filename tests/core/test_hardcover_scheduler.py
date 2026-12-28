@@ -118,7 +118,7 @@ class TestRunOnce:
 
     def test_scheduled_run_skips_sync_when_disabled(self, calls):
         user_db, queue_release = _FakeUserDB(), object()
-        scheduler.configure(user_db, queue_release, "/data/users.db")
+        scheduler.configure(user_db, queue_release, "the history")
 
         result = scheduler.run_once()
 
@@ -134,7 +134,7 @@ class TestRunOnce:
                 user_db,
                 {
                     "queue_release": queue_release,
-                    "db_path": "/data/users.db",
+                    "history": "the history",
                     "ignore_backoff": False,
                 },
             )
@@ -142,7 +142,7 @@ class TestRunOnce:
 
     def test_forced_run_syncs_regardless_of_toggle(self, calls):
         user_db = _FakeUserDB()
-        scheduler.configure(user_db, object(), "/data/users.db")
+        scheduler.configure(user_db, object(), "the history")
 
         result = scheduler.run_once(force=True)
 
@@ -155,7 +155,7 @@ class TestRunOnce:
             "accounts": 1,
         }
         assert result["auto_download"] == {"queued": 1}
-        assert calls["sync"] == [(user_db, {"db_path": "/data/users.db"})]
+        assert calls["sync"] == [(user_db, {"history": "the history"})]
         # Sync now searches every request, whatever the no-match backoff says.
         assert calls["auto"][0][1]["ignore_backoff"] is True
 
@@ -167,7 +167,7 @@ class TestRunOnce:
         result = scheduler.run_once()
 
         assert result["sync"]["added"] == 1
-        assert calls["sync"] == [(user_db, {"db_path": None})]
+        assert calls["sync"] == [(user_db, {"history": None})]
 
     def test_every_connected_account_syncs_before_the_app_level_token(self, monkeypatch, calls):
         """Connected accounts sync lowest id first, then the app-level token."""
@@ -178,7 +178,7 @@ class TestRunOnce:
             lambda user_id: "token" if user_id in {3, 7} else "",
         )
         monkeypatch.setattr("shelfmark.core.hardcover_sync.has_app_level_token", lambda: True)
-        scheduler.configure(user_db, object(), "/data/users.db")
+        scheduler.configure(user_db, object(), "the history")
 
         result = scheduler.run_once()
 
@@ -194,7 +194,7 @@ class TestRunOnce:
         )
         monkeypatch.setattr("shelfmark.core.hardcover_sync._user_token", lambda _user_id: "token")
         monkeypatch.setattr("shelfmark.core.hardcover_sync.has_app_level_token", lambda: True)
-        scheduler.configure(user_db, object(), "/data/users.db")
+        scheduler.configure(user_db, object(), "the history")
 
         result = scheduler.run_once(force=True, scope="admin")
 
@@ -213,7 +213,7 @@ class TestRunOnce:
             lambda user_id: "token" if user_id == 3 else "",
         )
         monkeypatch.setattr("shelfmark.core.hardcover_sync.has_app_level_token", lambda: False)
-        scheduler.configure(user_db, object(), "/data/users.db")
+        scheduler.configure(user_db, object(), "the history")
 
         result = scheduler.run_once(force=True, scope="admin")
 
@@ -225,7 +225,7 @@ class TestRunOnce:
         user_db = _FakeUserDB([{"id": 1, "role": "admin"}, {"id": 3, "role": "user"}])
         monkeypatch.setattr("shelfmark.core.hardcover_sync._user_token", lambda _user_id: "token")
         monkeypatch.setattr("shelfmark.core.hardcover_sync.has_app_level_token", lambda: True)
-        scheduler.configure(user_db, object(), "/data/users.db")
+        scheduler.configure(user_db, object(), "the history")
 
         scheduler.run_once(force=True, scope="all")
 
@@ -683,7 +683,7 @@ class TestCycleTimeout:
         monkeypatch.setattr("shelfmark.core.hardcover_sync.sync_wishlist", _sync)
 
         with scheduler._in_cycle(deadline):
-            totals = scheduler._sync_all_accounts(user_db, db_path=None)
+            totals = scheduler._sync_all_accounts(user_db, history=None)
 
         assert synced == [1]  # neither user 2 nor the app-level pass ran
         assert totals["added"] == 1

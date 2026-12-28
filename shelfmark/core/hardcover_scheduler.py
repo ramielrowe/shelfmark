@@ -22,6 +22,7 @@ from shelfmark.core.search_deadline import SearchDeadline
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+    from shelfmark.core.download_history_service import DownloadHistoryService
     from shelfmark.core.user_db import UserDB
 
 logger = setup_logger(__name__)
@@ -178,13 +179,13 @@ def status() -> dict[str, Any]:
 def configure(
     user_db: UserDB,
     queue_release: Callable[..., tuple[bool, str | None]],
-    db_path: str | None,
+    history: DownloadHistoryService | None,
 ) -> None:
     """Store the runtime context the background work needs."""
     with _ctx_lock:
         _ctx["user_db"] = user_db
         _ctx["queue_release"] = queue_release
-        _ctx["db_path"] = db_path
+        _ctx["history"] = history
 
 
 def _interval_seconds() -> float:
@@ -240,7 +241,7 @@ def _admin_ids(user_db: UserDB) -> set[int]:
 
 
 def _sync_all_accounts(
-    user_db: UserDB, *, db_path: str | None, scope: SyncScope = "all"
+    user_db: UserDB, *, history: DownloadHistoryService | None, scope: SyncScope = "all"
 ) -> dict[str, Any]:
     """Sync every connected Hardcover account, then the app-level token.
 
@@ -273,7 +274,7 @@ def _sync_all_accounts(
             break
         attempted += 1
         try:
-            merge(sync_wishlist(user_db, db_path=db_path, user_id=user_id))
+            merge(sync_wishlist(user_db, history=history, user_id=user_id))
         except Exception:
             logger.exception("hardcover-sync: sync failed for user %s", user_id)
             totals["errors"] += 1
@@ -293,7 +294,7 @@ def _sync_all_accounts(
     elif run_app_level:
         attempted += 1
         try:
-            merge(sync_wishlist(user_db, db_path=db_path))
+            merge(sync_wishlist(user_db, history=history))
         except Exception:
             logger.exception("hardcover-sync: app-level sync failed")
             totals["errors"] += 1
@@ -305,7 +306,7 @@ def _sync_all_accounts(
 def _cycle_body(
     user_db: UserDB,
     queue_release: Callable[..., tuple[bool, str | None]],
-    db_path: str | None,
+    history: DownloadHistoryService | None,
     *,
     force: bool,
     scope: SyncScope = "all",
@@ -315,10 +316,10 @@ def _cycle_body(
 
     sync_summary: dict[str, Any] | None = None
     if force or bool(app_config.get("HARDCOVER_SYNC_ENABLED", False)):
-        sync_summary = _sync_all_accounts(user_db, db_path=db_path, scope=scope)
+        sync_summary = _sync_all_accounts(user_db, history=history, scope=scope)
     auto_kwargs: dict[str, Any] = {
         "queue_release": queue_release,
-        "db_path": db_path,
+        "history": history,
         "ignore_backoff": force,
     }
     if scope == "admin":
@@ -369,7 +370,7 @@ def run_once(*, force: bool = False, scope: SyncScope = "all") -> dict[str, Any]
         with _ctx_lock:
             user_db = _ctx.get("user_db")
             queue_release = _ctx.get("queue_release")
-            db_path = _ctx.get("db_path")
+            history = _ctx.get("history")
 
         if user_db is None or queue_release is None:
             return {"status": "unconfigured"}
@@ -391,7 +392,7 @@ def run_once(*, force: bool = False, scope: SyncScope = "all") -> dict[str, Any]
             kwargs={
                 "user_db": user_db,
                 "queue_release": queue_release,
-                "db_path": db_path,
+                "history": history,
                 "force": force,
                 "scope": scope,
             },
@@ -459,12 +460,12 @@ def run_quick_retry() -> dict[str, int] | None:
         with _ctx_lock:
             user_db = _ctx.get("user_db")
             queue_release = _ctx.get("queue_release")
-            db_path = _ctx.get("db_path")
+            history = _ctx.get("history")
         if user_db is None or queue_release is None:
             return None
         from shelfmark.core.auto_download import retry_failed_downloads
 
-        return retry_failed_downloads(user_db, queue_release=queue_release, db_path=db_path)
+        return retry_failed_downloads(user_db, queue_release=queue_release, history=history)
     finally:
         _run_lock.release()
 
@@ -517,10 +518,10 @@ def _scheduler_loop() -> None:
 def start(
     user_db: UserDB,
     queue_release: Callable[..., tuple[bool, str | None]],
-    db_path: str | None,
+    history: DownloadHistoryService | None,
 ) -> None:
     """Configure context and start the scheduler thread (idempotent)."""
-    configure(user_db, queue_release, db_path)
+    configure(user_db, queue_release, history)
     global _thread
     with _thread_lock:
         if _thread is not None and _thread.is_alive():

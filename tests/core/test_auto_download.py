@@ -1250,7 +1250,7 @@ class TestSearchBudget:
 
         with hardcover_scheduler._in_cycle(deadline):
             summary = auto_download.auto_download_pending(
-                user_db, queue_release=lambda *_args, **_kwargs: (True, None), db_path=None
+                user_db, queue_release=lambda *_args, **_kwargs: (True, None), history=None
             )
 
         # One request was handled (whichever the pending list put first); the other waits.
@@ -2827,7 +2827,7 @@ class TestRetryAfterCooldown:
 
     def _reopen(self, user_db, **kwargs):
         kwargs.setdefault("cooldown_days", 7)
-        kwargs.setdefault("db_path", user_db._db_path)
+        kwargs.setdefault("history", DownloadHistoryService(user_db._db_path))
         return auto_download.reopen_stale_failures(user_db, now=self.NOW, **kwargs)
 
     @staticmethod
@@ -3100,7 +3100,7 @@ class TestRetryAfterCooldown:
         result = auto_download.retry_failed_downloads(
             user_db,
             queue_release=lambda *_a, **_k: (True, None),
-            db_path=user_db._db_path,
+            history=DownloadHistoryService(user_db._db_path),
         )
         return result, passes
 
@@ -3166,7 +3166,7 @@ class TestRetryAfterCooldown:
         auto_download.auto_download_pending(
             user_db,
             queue_release=lambda *_a, **_k: (True, None),
-            db_path=user_db._db_path,
+            history=DownloadHistoryService(user_db._db_path),
             only_request_ids=frozenset({b["id"]}),
         )
 
@@ -3266,14 +3266,14 @@ class TestRetryAfterCooldown:
     def test_without_readable_history_nothing_is_guessed(self, user_db):
         row = self._request(user_db, self._user(user_db)["id"], provider_id="1", days_ago=400)
 
-        assert self._reopen(user_db, db_path=None) == 0
+        assert self._reopen(user_db, history=None) == 0
         assert user_db.get_request(row["id"])["status"] == "fulfilled"
 
     def test_a_history_read_that_fails_retries_nothing(self, user_db, tmp_path):
         row = self._request(user_db, self._user(user_db)["id"], provider_id="1", days_ago=400)
-        no_history_table = str(tmp_path / "empty.db")
+        no_history_table = DownloadHistoryService(str(tmp_path / "empty.db"))
 
-        assert self._reopen(user_db, db_path=no_history_table) == 0
+        assert self._reopen(user_db, history=no_history_table) == 0
         assert user_db.get_request(row["id"])["status"] == "fulfilled"
 
     def test_an_unstamped_failure_ages_from_when_it_was_created(self, user_db):
@@ -3283,10 +3283,16 @@ class TestRetryAfterCooldown:
         created = datetime.now(UTC)
 
         early = auto_download.reopen_stale_failures(
-            user_db, cooldown_days=7, db_path=user_db._db_path, now=created + timedelta(days=6)
+            user_db,
+            cooldown_days=7,
+            history=DownloadHistoryService(user_db._db_path),
+            now=created + timedelta(days=6),
         )
         late = auto_download.reopen_stale_failures(
-            user_db, cooldown_days=7, db_path=user_db._db_path, now=created + timedelta(days=8)
+            user_db,
+            cooldown_days=7,
+            history=DownloadHistoryService(user_db._db_path),
+            now=created + timedelta(days=8),
         )
 
         assert (early, late) == (0, 1)
@@ -3312,7 +3318,7 @@ class TestRetryAfterCooldown:
         auto_download.auto_download_pending(
             user_db,
             queue_release=lambda *_args, **_kwargs: (True, None),
-            db_path=user_db._db_path,
+            history=DownloadHistoryService(user_db._db_path),
         )
 
         assert seen == [row["id"]]
@@ -3334,7 +3340,7 @@ class TestRetryAfterCooldown:
         auto_download.auto_download_pending(
             user_db,
             queue_release=lambda *_args, **_kwargs: (True, None),
-            db_path=user_db._db_path,
+            history=DownloadHistoryService(user_db._db_path),
         )
 
     def test_a_release_that_failed_before_is_not_picked_again(self, user_db, monkeypatch):
@@ -3435,7 +3441,9 @@ class TestDeadSources:
             service.finalize_download(task_id=task_id, final_status=status, status_message=message)
 
     def _peers(self, user_db):
-        return auto_download.recent_failed_peers(user_db._db_path, now=datetime.now(UTC))
+        return auto_download.recent_failed_peers(
+            DownloadHistoryService(user_db._db_path), now=datetime.now(UTC)
+        )
 
     def test_a_peer_that_only_failed_is_dead(self, user_db):
         self._history(user_db, ("flaky", "error", "Peer transfer failed: TimedOut"))
@@ -3471,7 +3479,10 @@ class TestDeadSources:
         self._history(user_db, ("flaky", "error", "Peer transfer failed: TimedOut"))
 
         later = datetime.now(UTC) + timedelta(days=auto_download.DEAD_PEER_DAYS + 1)
-        assert auto_download.recent_failed_peers(user_db._db_path, now=later) == frozenset()
+        assert (
+            auto_download.recent_failed_peers(DownloadHistoryService(user_db._db_path), now=later)
+            == frozenset()
+        )
 
     def test_no_history_database_means_no_dead_peers(self):
         assert auto_download.recent_failed_peers(None) == frozenset()
@@ -3575,7 +3586,7 @@ class TestSharedDeadReleases:
         service.finalize_download(task_id=task_id, final_status=status, status_message=message)
 
     def _dead(self, user_db):
-        return auto_download.recent_dead_releases(user_db._db_path)
+        return auto_download.recent_dead_releases(DownloadHistoryService(user_db._db_path))
 
     def test_a_stalled_release_is_dead(self, user_db):
         self._history(user_db, "abc", "cancelled", "Download stalled (no activity for 300s)")
@@ -3609,7 +3620,10 @@ class TestSharedDeadReleases:
         self._history(user_db, "abc", "cancelled", "Download stalled (no activity for 300s)")
 
         later = datetime.now(UTC) + timedelta(days=auto_download.failed_release_retry_days() + 1)
-        assert auto_download.recent_dead_releases(user_db._db_path, now=later) == frozenset()
+        assert (
+            auto_download.recent_dead_releases(DownloadHistoryService(user_db._db_path), now=later)
+            == frozenset()
+        )
 
     def test_no_history_database_means_none_dead(self):
         assert auto_download.recent_dead_releases(None) == frozenset()
@@ -3669,7 +3683,9 @@ class TestFailedReleaseIsTriedAgain:
         service.finalize_download(task_id=task_id, final_status=status, status_message=message)
 
     def _recent(self, user_db, **kwargs):
-        return auto_download.recent_failed_releases(user_db._db_path, **kwargs)
+        return auto_download.recent_failed_releases(
+            DownloadHistoryService(user_db._db_path), **kwargs
+        )
 
     def test_a_recent_failure_counts(self, user_db):
         self._history(user_db, "abc", "error", "Peer transfer failed: Rejected", source="slskd")
@@ -3813,7 +3829,9 @@ class TestSettleDeliveryStatesFromHistory:
         )
 
         assert (
-            auto_download.settle_delivery_states_from_history(user_db, db_path=user_db._db_path)
+            auto_download.settle_delivery_states_from_history(
+                user_db, history=DownloadHistoryService(user_db._db_path)
+            )
             == 1
         )
         assert self._state(user_db, rid) == "cancelled"
@@ -3827,7 +3845,9 @@ class TestSettleDeliveryStatesFromHistory:
         )
 
         assert (
-            auto_download.settle_delivery_states_from_history(user_db, db_path=user_db._db_path)
+            auto_download.settle_delivery_states_from_history(
+                user_db, history=DownloadHistoryService(user_db._db_path)
+            )
             == 0
         )
         assert self._state(user_db, rid) == "queued"
@@ -3855,7 +3875,9 @@ class TestSettleDeliveryStatesFromHistory:
         )
 
         assert (
-            auto_download.settle_delivery_states_from_history(user_db, db_path=user_db._db_path)
+            auto_download.settle_delivery_states_from_history(
+                user_db, history=DownloadHistoryService(user_db._db_path)
+            )
             == 0
         )
         assert self._state(user_db, rid) == "downloading"
@@ -3866,7 +3888,9 @@ class TestSettleDeliveryStatesFromHistory:
         )
 
         assert (
-            auto_download.settle_delivery_states_from_history(user_db, db_path=user_db._db_path)
+            auto_download.settle_delivery_states_from_history(
+                user_db, history=DownloadHistoryService(user_db._db_path)
+            )
             == 0
         )
         assert self._state(user_db, rid) == "queued"
@@ -3890,7 +3914,7 @@ class TestSettleDeliveryStatesFromHistory:
         reopened = auto_download.reopen_stale_failures(
             user_db,
             cooldown_days=0,
-            db_path=user_db._db_path,
+            history=DownloadHistoryService(user_db._db_path),
             provider_filter=None,
             failure_cooldown=timedelta(minutes=20),
         )
@@ -3929,7 +3953,9 @@ class TestHistoryOrder:
             )
 
         assert (
-            auto_download.settle_delivery_states_from_history(user_db, db_path=user_db._db_path)
+            auto_download.settle_delivery_states_from_history(
+                user_db, history=DownloadHistoryService(user_db._db_path)
+            )
             == 1
         )
         assert suite._state(user_db, rid) == "cancelled"
@@ -4427,7 +4453,7 @@ class TestOwnerPolicyGate:
             auto_download.reopen_stale_failures(
                 user_db,
                 cooldown_days=7,
-                db_path=user_db._db_path,
+                history=DownloadHistoryService(user_db._db_path),
                 now=TestRetryAfterCooldown.NOW,
             )
             == reopened
