@@ -145,6 +145,15 @@ CREATE TABLE IF NOT EXISTS rejected_request_hidden (
 );
 """
 
+# On SQLite this is a file of its own, torrent_ledger.db, and on Postgres a table like any other.
+TORRENT_LEDGER_SQL = """
+CREATE TABLE IF NOT EXISTS torrent_ledger (
+    hash TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    added_at DOUBLE PRECISION NOT NULL
+);
+"""
+
 
 def migrate(database: Database) -> None:
     """Bring ``database`` to the tables this version of the app uses."""
@@ -178,7 +187,7 @@ def _migrate(database: Database, started: list[Migration]) -> None:
             # Repeated on every start until there is a version 2. It fills in what an older
             # Shelfmark leaves out, so going back to one for a while and returning stays safe.
             if database.dialect == "postgres":
-                run_script(conn, _for_postgres(_CREATE_TABLES_SQL))
+                run_script(conn, _for_postgres(_CREATE_TABLES_SQL + TORRENT_LEDGER_SQL))
             else:
                 _create_or_upgrade_tables(conn)
         if current < 1:

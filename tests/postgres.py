@@ -28,9 +28,9 @@ from shelfmark.core.postgres import PostgresDatabase
 SERVER = os.environ.get("SHELFMARK_TEST_POSTGRES", "")
 
 
-@cache
-def _worker_database() -> PostgresDatabase:
-    name = f"shelfmark_test_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
+def fresh_database_url(purpose: str) -> str:
+    """Make an empty database for one test, and return its URL."""
+    name = f"shelfmark_test_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}_{purpose}"
     with psycopg.connect(SERVER, autocommit=True) as conn:
         conn.execute(
             sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
@@ -40,7 +40,12 @@ def _worker_database() -> PostgresDatabase:
                 sql.Identifier(name)
             )
         )
-    return PostgresDatabase(database_url(dbname=name))
+    return database_url(dbname=name)
+
+
+@cache
+def _worker_database() -> PostgresDatabase:
+    return PostgresDatabase(fresh_database_url("shared"))
 
 
 def database_url(**changes: str) -> str:

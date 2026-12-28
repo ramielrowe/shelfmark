@@ -18,14 +18,15 @@ def _docker(*args: str) -> str:
     return result.stdout.strip()
 
 
-def _finished_downloads() -> int:
-    sql = "SELECT count(*) FROM download_history WHERE final_status = 'complete'"
+def _count(rows: str) -> int:
+    sql = f"SELECT count(*) FROM {rows}"
     return int(_docker("exec", SERVER, "psql", "-U", "shelfmark", "-tAc", sql))
 
 
 def test_a_finished_download_is_recorded_in_postgres(client) -> None:
     """The torrent download of ``test_cluster_clients``, which runs first."""
-    assert _finished_downloads() >= 1
+    assert _count("download_history WHERE final_status = 'complete'") >= 1
+    assert _count("torrent_ledger") >= 1
 
 
 def test_the_app_outlives_a_restart_of_postgres(client) -> None:
