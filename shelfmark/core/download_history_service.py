@@ -403,12 +403,12 @@ class DownloadHistoryService:
                     normalized_task_id,
                 ),
             )
-            rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
-            if rowcount < 1:
-                logger.warning(
-                    "finalize_download: no active row found for task_id=%s (may have been missed at queue time)",
-                    normalized_task_id,
-                )
+        rowcount = int(cursor.rowcount) if cursor.rowcount is not None else 0
+        if rowcount < 1:
+            logger.warning(
+                "finalize_download: no active row found for task_id=%s (may have been missed at queue time)",
+                normalized_task_id,
+            )
 
     def get_by_task_id(self, task_id: str) -> dict[str, Any] | None:
         """Return a persisted download row for the given task id."""
