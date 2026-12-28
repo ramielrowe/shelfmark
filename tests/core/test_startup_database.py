@@ -7,6 +7,8 @@ import subprocess
 import sys
 
 _START = """
+import os
+exec(os.environ.get("BEFORE", ""))
 from unittest.mock import patch
 with patch("shelfmark.download.orchestrator.start"):
     import shelfmark.main as main
@@ -48,3 +50,17 @@ def test_a_usable_folder_has_accounts(tmp_path):
     started = _start(tmp_path)
 
     assert "ACCOUNTS True" in started.stdout, started.stderr
+
+
+def test_postgres_that_cannot_be_reached_stops_the_app(tmp_path):
+    """Going on without accounts would open the app to everyone."""
+    started = _start(
+        tmp_path,
+        DATABASE_URL="postgresql://app:s3cret@127.0.0.1:1/shelfmark",
+        BEFORE="import shelfmark.core.postgres as p; p._STARTUP_TIMEOUT_SECONDS = 0",
+    )
+
+    assert started.returncode != 0
+    assert "ACCOUNTS" not in started.stdout
+    assert "Shelfmark cannot start without its database" in started.stderr
+    assert "s3cret" not in started.stdout + started.stderr

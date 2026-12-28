@@ -837,10 +837,23 @@ def _is_database_host(hostname: str) -> bool:
     It is part of the deployment, often under a cluster name such as ``db.apps.svc``, so system
     DNS knows it and the DNS servers picked for reaching book sites do not.
     """
-    servers = urllib.parse.urlsplit(postgres_url()).netloc.rpartition("@")[2]
-    return hostname.lower() in {
-        urllib.parse.urlsplit(f"//{server}").hostname for server in servers.split(",")
-    }
+    return hostname.lower() in _hosts_in_database_url(postgres_url())
+
+
+@functools.lru_cache(maxsize=1)
+def _hosts_in_database_url(url: str) -> frozenset[str]:
+    if not url:
+        return frozenset()
+    # Imported here: only an install on Postgres needs the driver.
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        hosts = conninfo_to_dict(url).get("host")
+    except psycopg.Error:
+        # The app refuses to start with such a URL, and says why.
+        hosts = None
+    return frozenset(str(hosts or "").lower().split(",")) - {""}
 
 
 def _first_proxy(proxies: dict[str, str] | None) -> str | None:
@@ -1040,9 +1053,10 @@ def script_environment() -> dict[str, str]:
     matches as a suffix, which is why the app's own value keeps the port, so a name that is
     also a public suffix (a service called ``app`` would then bypass the proxy for every
     ``.app`` site) is left out and keeps only its port entry. A ``NO_PROXY`` that is empty,
-    absent or ``*`` is left as it is.
+    absent or ``*`` is left as it is. The database's password is not passed on.
     """
     env = dict(os.environ)
+    env.pop("DATABASE_URL", None)
     bare = [
         name for name in _configured_local_hostnames(with_port=False) if not _is_public_suffix(name)
     ]

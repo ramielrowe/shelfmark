@@ -237,7 +237,7 @@ class SqliteDatabase(TransactionalDatabase):
 
     def prepare(self) -> None:
         """Switch the file to WAL, so that readers and the writer do not block each other."""
-        with _sqlite_errors(), self._write_lock, closing(self._connect()) as conn:
+        with _sqlite_errors(), self._turn_to_write(), closing(self._connect()) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
 
 

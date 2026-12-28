@@ -162,6 +162,9 @@ def test_concurrent_download_loop_recovers_and_processes_task_after_transient_lo
                 raise _StopCoordinator()
             return None
 
+        def retry_failed_recordings(self) -> None:
+            pass
+
         # These raise _UnexpectedCall rather than AssertionError because the coordinator
         # loop catches Exception: an AssertionError here would be swallowed and logged,
         # letting the test pass vacuously instead of reporting the unexpected call.

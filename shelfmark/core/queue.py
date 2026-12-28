@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 _QUEUE_HOOK_ERRORS = (OSError, RuntimeError, TypeError, ValueError)
+_RECORDING_RETRY_SECONDS = 30
 
 
 def _coerce_status_timeout_seconds(value: object, *, default: int) -> int:
@@ -86,6 +87,7 @@ class BookQueue:
                 DownloadTask,
             ],
         ] = {}
+        self._next_recording_retry = 0.0
         # Queue hooks record or reset history rows outside the lock. Keep workers from
         # picking up a queued replacement until that recording step has finished.
         # The value indicates whether this is a replacement that needs the existing
@@ -110,14 +112,13 @@ class BookQueue:
         )
 
     def _retry_pending_completion(self, task_id: str) -> bool:
-        """Retry a previously failed completion hook; returns True once cleared."""
+        """Run a terminal hook that failed before once more; returns True once it succeeds."""
         with self._lock:
-            if task_id not in self._completing:
-                self._pending_completion_hooks.pop(task_id, None)
-                return True
             pending = self._pending_completion_hooks.pop(task_id, None)
-        if pending is None:
-            return False
+            if pending is None:
+                return task_id not in self._completing
+            # Until it returns, a new attempt must not overwrite the row it writes.
+            self._completing.add(task_id)
 
         pending_status, pending_hook, pending_task = pending
         finalized = False
@@ -125,14 +126,41 @@ class BookQueue:
             finalized = pending_hook(task_id, pending_status, pending_task) is not False
         finally:
             with self._lock:
-                if finalized:
+                if finalized or pending_status != QueueStatus.COMPLETE:
                     self._completing.discard(task_id)
-                elif task_id in self._completing:
-                    self._pending_completion_hooks.setdefault(task_id, pending)
+                if not finalized:
+                    self._pending_completion_hooks[task_id] = pending
         return finalized
+
+    def retry_failed_recordings(self) -> None:
+        """Record the finished downloads that could not be recorded, such as in an outage.
+
+        Called in a loop. It tries now and then, and stops at the first that fails, because each
+        may wait a while for the database. That one goes to the back of the line.
+        """
+        now = time.monotonic()
+        with self._lock:
+            waiting = list(self._pending_completion_hooks)
+            if not waiting or now < self._next_recording_retry:
+                return
+            self._next_recording_retry = now + _RECORDING_RETRY_SECONDS
+        for task_id in waiting:
+            try:
+                if not self._retry_pending_completion(task_id):
+                    return
+            except _QUEUE_HOOK_ERRORS as exc:
+                logger.warning("Recording finished task %s failed again: %s", task_id, exc)
+                return
+
+    def _drop_outdated_recording_locked(self, task_id: str) -> None:
+        """Forget the unrecorded end of an attempt that a new one replaces."""
+        if task_id not in self._completing:
+            self._pending_completion_hooks.pop(task_id, None)
 
     def add(self, task: DownloadTask, *, replace_completed: bool = False) -> bool:
         """Add a task, or explicitly replace this owner's completed direct attempt."""
+        with self._lock:
+            self._drop_outdated_recording_locked(task.task_id)
         self._retry_pending_completion(task.task_id)
         hook: Callable[[str, DownloadTask], bool | None] | None = None
         with self._lock:
@@ -356,13 +384,13 @@ class BookQueue:
         try:
             finalized = hook(task_id, status, task) is not False
         finally:
-            if status == QueueStatus.COMPLETE:
-                with self._lock:
-                    if finalized:
+            with self._lock:
+                if finalized:
+                    if status == QueueStatus.COMPLETE:
                         self._completing.discard(task_id)
                         self._pending_completion_hooks.pop(task_id, None)
-                    elif task_id in self._completing:
-                        self._pending_completion_hooks[task_id] = (status, hook, task)
+                elif task_id in self._completing or self._status.get(task_id) == status:
+                    self._pending_completion_hooks[task_id] = (status, hook, task)
 
     def update_status(
         self, book_id: str, status: QueueStatus, *, attempt: Event | None = None
@@ -558,6 +586,10 @@ class BookQueue:
             task = self._task_data.get(task_id)
             if task is None or task_id in self._recording:
                 return False
+            if task_id in self._completing and self._status.get(task_id) != QueueStatus.COMPLETE:
+                # Its failure is being recorded right now.
+                return False
+            self._drop_outdated_recording_locked(task_id)
 
             if priority is not None:
                 task.priority = priority

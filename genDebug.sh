@@ -141,7 +141,7 @@ fi
 
 # Add environment variables (redacting sensitive info and the credentials in URLs
 # such as a proxy's http://user:pass@host:port)
-env | grep -v -E "^[^=]*(_KEY|_SECRET|_PASSWORD|_TOKEN|_MAM_ID)[^=]*=" | sed -E 's#(://)[^/?#@[:space:]]+@#\1[REDACTED]@#g; s#([?&]password=)[^&]*#\1[REDACTED]#g' | sort > "$LOG_DIR/environment.txt"
+env | grep -v -E "^[^=]*(_KEY|_SECRET|_PASSWORD|_TOKEN|_MAM_ID)[^=]*=" | sed -E 's#^(DATABASE_URL=).+#\1[REDACTED]#; s#(://)[^/?#@[:space:]]+@#\1[REDACTED]@#g' | sort > "$LOG_DIR/environment.txt"
 
 # Redact sensitive fields (API keys, passwords, tokens, the MAM session id), the
 # credentials in URLs, and notification URLs, which carry their service's token

@@ -2,7 +2,7 @@
 
 import time
 from importlib import import_module
-from threading import Lock
+from threading import Lock, RLock
 from typing import TYPE_CHECKING, Any, Self
 
 from shelfmark.core.database import DatabaseError, postgres_url
@@ -76,6 +76,8 @@ class Config:
         self._user_settings_cache_lock = Lock()
         self._user_db = None
         self._user_db_load_attempted = False
+        # Reentrant, because opening the database may read settings.
+        self._user_db_lock = RLock()
         self._initialized = True
         self._loaded = False
         # Config file write counts of the rebuild pass last swapped in: at its first disk
@@ -203,6 +205,13 @@ class Config:
 
     def _get_user_db(self) -> UserDB | None:
         """Get or initialize a UserDB handle if available."""
+        if self._user_db is not None:
+            return self._user_db
+        # A second thread waits for the outcome, rather than taking the attempt for a failure.
+        with self._user_db_lock:
+            return self._load_user_db()
+
+    def _load_user_db(self) -> UserDB | None:
         if self._user_db is not None:
             return self._user_db
         if self._user_db_load_attempted:
