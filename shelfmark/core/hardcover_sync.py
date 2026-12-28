@@ -234,8 +234,8 @@ def _requested_books(
 ) -> dict[tuple[object, str], list[dict[str, Any]]]:
     """Downloads finished or running for a request, by the (provider, id) of the book.
 
-    Read once for a whole sync pass: the check runs for every book on the shelf, which is a
-    lot of queries for a slow disk or a small board.
+    Read at most once for a shelf: a first sync checks every book on it, which would be a lot
+    of queries for a slow disk or a small board.
     """
     books: dict[tuple[object, str], list[dict[str, Any]]] = {}
     if history is None:
@@ -371,9 +371,11 @@ def sync_wishlist(
 
     from shelfmark.core.requests_service import RequestServiceError, create_request
 
-    requested_books = _requested_books(history)
     for status_id in _configured_statuses():
         shelf, fetch_failed = _fetch_status_books(provider, status_id)
+        # Read when a book first needs it: fetching the shelf can take minutes, and another
+        # user's download may start meanwhile.
+        requested_books: dict[tuple[object, str], list[dict[str, Any]]] | None = None
         if fetch_failed:
             summary["errors"] += 1
         for book in shelf:
@@ -394,6 +396,8 @@ def sync_wishlist(
                 if (provider_id, content_type) in known_requests:
                     summary["skipped"] += 1
                     continue
+                if requested_books is None:
+                    requested_books = _requested_books(history)
                 if _already_downloaded(requested_books, book.provider, provider_id, content_type):
                     summary["skipped"] += 1
                     continue
