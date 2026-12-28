@@ -13,6 +13,7 @@ from shelfmark.core import download_recording
 from shelfmark.core.models import DownloadTask, QueueStatus
 from shelfmark.core.notifications import NotificationEvent
 from shelfmark.core.viewer_redaction import public_download_id
+from tests.core import db_rows
 
 
 @pytest.fixture(scope="module")
@@ -31,14 +32,12 @@ def _create_user(main_module, *, prefix: str) -> dict:
 
 
 def _read_download_history_row(main_module, task_id: str):
-    conn = main_module.user_db._connect()
-    try:
-        return conn.execute(
-            "SELECT * FROM download_history WHERE task_id = ?",
-            (task_id,),
-        ).fetchone()
-    finally:
-        conn.close()
+    rows = db_rows.fetch_all(
+        main_module.user_db.db_path,
+        "SELECT * FROM download_history WHERE task_id = ?",
+        (task_id,),
+    )
+    return rows[0] if rows else None
 
 
 def _create_release_request(main_module, user: dict, task_id: str) -> dict:
