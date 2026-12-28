@@ -86,6 +86,11 @@ class Connection(Protocol):
 class Database(Protocol):
     """A database the app keeps its own data in."""
 
+    @property
+    def dialect(self) -> str:
+        """Which database it is: ``sqlite`` or ``postgres``. Only table definitions may ask."""
+        ...
+
     def read(self) -> AbstractContextManager[Connection]:
         """Open a connection for queries. It cannot write."""
         ...
@@ -114,6 +119,8 @@ def _sqlite_errors() -> Iterator[None]:
 
 class SqliteDatabase:
     """The app's data in a SQLite file."""
+
+    dialect = "sqlite"
 
     def __init__(self, path: str) -> None:
         """Use the file at ``path``, which is created when it is first opened."""

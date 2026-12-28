@@ -28,6 +28,20 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
+_ON_POSTGRES = bool(os.environ.get("SHELFMARK_TEST_POSTGRES"))
+if _ON_POSTGRES:
+    from tests.postgres import use_postgres
+
+    use_postgres()
+
+
+def pytest_collection_modifyitems(items):
+    """Leave out the tests of the SQLite file itself when the tests run on Postgres."""
+    if _ON_POSTGRES:
+        for item in items:
+            if item.get_closest_marker("sqlite_only"):
+                item.add_marker(pytest.mark.skip(reason="a test of the SQLite file itself"))
+
 
 @pytest.fixture(autouse=True)
 def _reset_config_dir_writable_cache():
