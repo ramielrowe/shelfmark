@@ -29,6 +29,14 @@ def main_module():
         return main
 
 
+def test_the_services_share_one_database(main_module):
+    """Objects of their own would each have a write lock, and wait for each other in SQLite."""
+    database = main_module.user_db.database
+
+    assert main_module.download_history_service._db is database
+    assert main_module.activity_view_state_service._db is database
+
+
 def _record(message: str, *, level: int = logging.INFO, exc_info=None) -> logging.LogRecord:
     return logging.LogRecord("werkzeug", level, __file__, 1, message, None, exc_info)
 
