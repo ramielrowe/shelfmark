@@ -4,7 +4,8 @@ import json
 import secrets
 import threading
 import time
-from typing import Any, ClassVar
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from shelfmark.core.activity_view_state_service import user_viewer_scope
 from shelfmark.core.auth_modes import AUTH_SOURCE_BUILTIN, AUTH_SOURCE_SET
@@ -30,6 +31,9 @@ from shelfmark.core.request_validation import (
     validate_request_level_payload,
     validate_status_transition,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 logger = setup_logger(__name__)
 
@@ -160,6 +164,19 @@ class UserDB:
     def database(self) -> Database:
         """The database this keeps its rows in, for the services that share it."""
         return self._db
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Make every call inside the block one step that no other writer can come between.
+
+        Use it when a change depends on a check. All of it is undone if the block raises.
+        """
+        try:
+            with self._db.write():
+                yield
+        finally:
+            # Again, now that it is saved or undone: a user read meanwhile may be out of date.
+            self._drop_user_cache()
 
     def initialize(self) -> None:
         """Create database and tables if they don't exist."""

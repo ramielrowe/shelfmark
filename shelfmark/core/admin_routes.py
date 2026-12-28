@@ -528,17 +528,19 @@ def register_admin_routes(
                 }
             ), 400
 
-        if _auth_mode_requires_local_admin(g.auth_mode) and _is_last_local_password_admin(
-            user_db, user
-        ):
-            return jsonify(
-                {
-                    "error": "Cannot delete the last local admin account",
-                    "message": _LAST_LOCAL_ADMIN_MESSAGE,
-                }
-            ), 400
+        # One step, so that two admins deleted at once cannot both pass as not the last.
+        with user_db.transaction():
+            if _auth_mode_requires_local_admin(g.auth_mode) and _is_last_local_password_admin(
+                user_db, user
+            ):
+                return jsonify(
+                    {
+                        "error": "Cannot delete the last local admin account",
+                        "message": _LAST_LOCAL_ADMIN_MESSAGE,
+                    }
+                ), 400
 
-        user_db.delete_user(user_id)
+            user_db.delete_user(user_id)
         _disconnect_live_sockets(user_id)
         logger.info("Admin deleted user %s: %s", user_id, user["username"])
         return jsonify({"success": True})

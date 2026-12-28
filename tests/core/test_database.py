@@ -123,10 +123,40 @@ def test_a_read_cannot_write(database):
     assert _names(database) == ["first"]
 
 
-def test_a_read_does_not_see_an_unfinished_write(database):
+def test_another_thread_does_not_see_an_unfinished_write(database):
+    seen = []
     with database.write() as conn:
         conn.execute("INSERT INTO shelf (id, name) VALUES (2, 'second')")
-        assert _names(database) == ["first"]
+        reader = threading.Thread(target=lambda: seen.append(_names(database)))
+        reader.start()
+        reader.join()
+
+    assert seen == [["first"]]
+
+
+def test_reads_and_writes_inside_a_write_join_it(database):
+    def outer():
+        with database.write():
+            with database.write() as conn:
+                conn.execute("INSERT INTO shelf (id, name) VALUES (2, 'second')")
+            assert _names(database) == ["first", "second"]
+            raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError, match="stop"):
+        outer()
+
+    assert _names(database) == ["first"]
+
+
+def test_an_inner_write_that_fails_is_undone_on_its_own(database):
+    with database.write() as conn:
+        conn.execute("INSERT INTO shelf (id, name) VALUES (2, 'second')")
+        with pytest.raises(ConstraintError), database.write():
+            conn.execute("INSERT INTO shelf (id, name) VALUES (3, 'third')")
+            conn.execute("INSERT INTO shelf (id, name) VALUES (4, 'first')")
+        conn.execute("INSERT INTO shelf (id, name) VALUES (5, 'fifth')")
+
+    assert _names(database) == ["first", "second", "fifth"]
 
 
 def test_a_value_that_must_be_unique_raises_a_constraint_error(database):

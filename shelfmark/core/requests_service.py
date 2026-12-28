@@ -373,35 +373,37 @@ def create_request(
         note=note,
     )
 
-    if max_pending_per_user is not None:
-        pending_count = user_db.count_user_pending_requests(user_id)
-        if pending_count >= max_pending_per_user:
-            msg = "Maximum pending requests reached for this user"
+    # One step, so that two requests at once cannot both pass the checks.
+    with user_db.transaction():
+        if max_pending_per_user is not None:
+            pending_count = user_db.count_user_pending_requests(user_id)
+            if pending_count >= max_pending_per_user:
+                msg = "Maximum pending requests reached for this user"
+                raise RequestServiceError(
+                    msg,
+                    status_code=409,
+                    code="max_pending_reached",
+                )
+
+        duplicate = _find_duplicate_pending_request(
+            user_db,
+            user_id=user_id,
+            title=_normalize_match_text(prepared_request["book_data"].get("title")),
+            author=_normalize_match_text(prepared_request["book_data"].get("author")),
+            content_type=prepared_request["content_type"],
+        )
+        if duplicate is not None:
+            msg = "Duplicate pending request exists for this title/author/content_type"
             raise RequestServiceError(
                 msg,
                 status_code=409,
-                code="max_pending_reached",
+                code="duplicate_pending_request",
             )
 
-    duplicate = _find_duplicate_pending_request(
-        user_db,
-        user_id=user_id,
-        title=_normalize_match_text(prepared_request["book_data"].get("title")),
-        author=_normalize_match_text(prepared_request["book_data"].get("author")),
-        content_type=prepared_request["content_type"],
-    )
-    if duplicate is not None:
-        msg = "Duplicate pending request exists for this title/author/content_type"
-        raise RequestServiceError(
-            msg,
-            status_code=409,
-            code="duplicate_pending_request",
-        )
-
-    try:
-        return user_db.create_request(**prepared_request)
-    except (ValueError, TypeError) as exc:
-        raise RequestServiceError(str(exc), status_code=400) from exc
+        try:
+            return user_db.create_request(**prepared_request)
+        except (ValueError, TypeError) as exc:
+            raise RequestServiceError(str(exc), status_code=400) from exc
 
 
 def create_requests(
@@ -418,73 +420,75 @@ def create_requests(
     pending_counts_by_user: dict[int, int] = {}
     seen_request_keys: set[tuple[int, str, str, str]] = set()
 
-    for request in requests:
-        if not isinstance(request, dict):
-            msg = "requests must contain objects"
-            raise RequestServiceError(msg, status_code=400)
+    # One step, so that another request cannot slip in after the checks.
+    with user_db.transaction():
+        for request in requests:
+            if not isinstance(request, dict):
+                msg = "requests must contain objects"
+                raise RequestServiceError(msg, status_code=400)
 
-        user_id = int(request["user_id"])
-        prepared_request = _prepare_request_create(
-            user_id=user_id,
-            source_hint=request.get("source_hint"),
-            content_type=request.get("content_type"),
-            request_level=request.get("request_level"),
-            policy_mode=request.get("policy_mode"),
-            book_data=request.get("book_data"),
-            release_data=request.get("release_data"),
-            note=request.get("note"),
-        )
-
-        request_key = (
-            user_id,
-            _normalize_match_text(prepared_request["book_data"].get("title")),
-            _normalize_match_text(prepared_request["book_data"].get("author")),
-            prepared_request["content_type"],
-        )
-        if request_key in seen_request_keys:
-            msg = "Duplicate pending request exists for this title/author/content_type"
-            raise RequestServiceError(
-                msg,
-                status_code=409,
-                code="duplicate_pending_request",
+            user_id = int(request["user_id"])
+            prepared_request = _prepare_request_create(
+                user_id=user_id,
+                source_hint=request.get("source_hint"),
+                content_type=request.get("content_type"),
+                request_level=request.get("request_level"),
+                policy_mode=request.get("policy_mode"),
+                book_data=request.get("book_data"),
+                release_data=request.get("release_data"),
+                note=request.get("note"),
             )
-        seen_request_keys.add(request_key)
 
-        max_pending_per_user = request.get("max_pending_per_user")
-        if max_pending_per_user is not None:
-            existing_pending = pending_counts_by_user.get(user_id)
-            if existing_pending is None:
-                existing_pending = user_db.count_user_pending_requests(user_id)
-            if existing_pending >= max_pending_per_user:
-                msg = "Maximum pending requests reached for this user"
+            request_key = (
+                user_id,
+                _normalize_match_text(prepared_request["book_data"].get("title")),
+                _normalize_match_text(prepared_request["book_data"].get("author")),
+                prepared_request["content_type"],
+            )
+            if request_key in seen_request_keys:
+                msg = "Duplicate pending request exists for this title/author/content_type"
                 raise RequestServiceError(
                     msg,
                     status_code=409,
-                    code="max_pending_reached",
+                    code="duplicate_pending_request",
                 )
-            pending_counts_by_user[user_id] = existing_pending + 1
+            seen_request_keys.add(request_key)
 
-        duplicate = _find_duplicate_pending_request(
-            user_db,
-            user_id=user_id,
-            title=request_key[1],
-            author=request_key[2],
-            content_type=request_key[3],
-        )
-        if duplicate is not None:
-            msg = "Duplicate pending request exists for this title/author/content_type"
-            raise RequestServiceError(
-                msg,
-                status_code=409,
-                code="duplicate_pending_request",
+            max_pending_per_user = request.get("max_pending_per_user")
+            if max_pending_per_user is not None:
+                existing_pending = pending_counts_by_user.get(user_id)
+                if existing_pending is None:
+                    existing_pending = user_db.count_user_pending_requests(user_id)
+                if existing_pending >= max_pending_per_user:
+                    msg = "Maximum pending requests reached for this user"
+                    raise RequestServiceError(
+                        msg,
+                        status_code=409,
+                        code="max_pending_reached",
+                    )
+                pending_counts_by_user[user_id] = existing_pending + 1
+
+            duplicate = _find_duplicate_pending_request(
+                user_db,
+                user_id=user_id,
+                title=request_key[1],
+                author=request_key[2],
+                content_type=request_key[3],
             )
+            if duplicate is not None:
+                msg = "Duplicate pending request exists for this title/author/content_type"
+                raise RequestServiceError(
+                    msg,
+                    status_code=409,
+                    code="duplicate_pending_request",
+                )
 
-        prepared_requests.append(prepared_request)
+            prepared_requests.append(prepared_request)
 
-    try:
-        return user_db.create_requests(prepared_requests)
-    except ValueError as exc:
-        raise RequestServiceError(str(exc), status_code=400) from exc
+        try:
+            return user_db.create_requests(prepared_requests)
+        except ValueError as exc:
+            raise RequestServiceError(str(exc), status_code=400) from exc
 
 
 def ensure_request_access(
@@ -597,55 +601,57 @@ def reopen_request(
     admin_note: object = None,
 ) -> dict[str, Any]:
     """Move a rejected request, or a fulfilled one whose delivery failed or was cancelled, back to pending."""
-    request_row = ensure_request_access(
-        user_db,
-        request_id=request_id,
-        actor_user_id=admin_user_id,
-        is_admin=True,
-    )
-    delivery_failed = request_row["status"] == RequestStatus.FULFILLED and request_row.get(
-        "delivery_state"
-    ) in {QueueStatus.ERROR, QueueStatus.CANCELLED}
-    if request_row["status"] != RequestStatus.REJECTED and not delivery_failed:
-        msg = "Only a rejected request, or one whose download failed or was cancelled, can be reopened"
-        raise RequestServiceError(msg, status_code=409, code="stale_transition")
-
-    normalized_admin_note = _normalize_admin_note(admin_note)
-
-    # The user may have asked again after the rejection; two pending requests for the
-    # same book would both be worked.
-    book_data = request_row.get("book_data") or {}
-    if isinstance(book_data, dict):
-        duplicate = _find_duplicate_pending_request(
+    with user_db.transaction():
+        request_row = ensure_request_access(
             user_db,
-            user_id=request_row["user_id"],
-            title=_normalize_match_text(book_data.get("title")),
-            author=_normalize_match_text(book_data.get("author")),
-            content_type=normalize_content_type(
-                request_row.get("content_type") or book_data.get("content_type")
-            ),
+            request_id=request_id,
+            actor_user_id=admin_user_id,
+            is_admin=True,
         )
-        if duplicate is not None:
-            msg = "Duplicate pending request exists for this title/author/content_type"
-            raise RequestServiceError(msg, status_code=409, code="duplicate_pending_request")
+        delivery_failed = request_row["status"] == RequestStatus.FULFILLED and request_row.get(
+            "delivery_state"
+        ) in {QueueStatus.ERROR, QueueStatus.CANCELLED}
+        if request_row["status"] != RequestStatus.REJECTED and not delivery_failed:
+            msg = "Only a rejected request, or one whose download failed or was cancelled, can be reopened"
+            raise RequestServiceError(msg, status_code=409, code="stale_transition")
 
-    if delivery_failed:
-        # The chosen release is cleared, so the next pass searches again; the failure
-        # reason says who asked for it. The release that failed is remembered so the next
-        # automatic search skips it; an admin can still pick it by hand. The note lands in
-        # the same write, so a reopened request is never left without it.
-        reopened = user_db.reopen_failed_request(
-            request_id,
-            failure_reason=normalized_admin_note or "Reopened by an admin after a failed download",
-            remember_failed_release=True,
-            admin_note=normalized_admin_note,
-        )
-    else:
-        reopened = user_db.reopen_rejected_request(request_id, admin_note=normalized_admin_note)
-    if reopened is None:
-        msg = "Request state changed before update"
-        raise RequestServiceError(msg, status_code=409, code="stale_transition")
-    return reopened
+        normalized_admin_note = _normalize_admin_note(admin_note)
+
+        # The user may have asked again after the rejection; two pending requests for the
+        # same book would both be worked.
+        book_data = request_row.get("book_data") or {}
+        if isinstance(book_data, dict):
+            duplicate = _find_duplicate_pending_request(
+                user_db,
+                user_id=request_row["user_id"],
+                title=_normalize_match_text(book_data.get("title")),
+                author=_normalize_match_text(book_data.get("author")),
+                content_type=normalize_content_type(
+                    request_row.get("content_type") or book_data.get("content_type")
+                ),
+            )
+            if duplicate is not None:
+                msg = "Duplicate pending request exists for this title/author/content_type"
+                raise RequestServiceError(msg, status_code=409, code="duplicate_pending_request")
+
+        if delivery_failed:
+            # The chosen release is cleared, so the next pass searches again; the failure
+            # reason says who asked for it. The release that failed is remembered so the next
+            # automatic search skips it; an admin can still pick it by hand. The note lands in
+            # the same write, so a reopened request is never left without it.
+            reopened = user_db.reopen_failed_request(
+                request_id,
+                failure_reason=normalized_admin_note
+                or "Reopened by an admin after a failed download",
+                remember_failed_release=True,
+                admin_note=normalized_admin_note,
+            )
+        else:
+            reopened = user_db.reopen_rejected_request(request_id, admin_note=normalized_admin_note)
+        if reopened is None:
+            msg = "Request state changed before update"
+            raise RequestServiceError(msg, status_code=409, code="stale_transition")
+        return reopened
 
 
 def fulfil_request(
