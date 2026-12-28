@@ -45,12 +45,18 @@ def register_socket_handlers(
     pass through Flask's ``before_request`` hooks, so the handlers call it themselves.
     """
 
-    def _revalidate() -> None:
+    def _revalidate() -> bool:
+        """Check the session. False when the database could not say whether it is valid."""
         try:
             revalidate_session()
+        except DatabaseError as exc:
+            # The user is still signed in, so only this event fails.
+            logger.warning("Socket.IO session could not be checked: %s", exc)
+            return False
         except _OPERATIONAL_ERRORS:
             logger.exception("Socket.IO session revalidation error")
             session.clear()
+        return True
 
     @socketio.on("connect")
     def handle_connect() -> None:
@@ -61,7 +67,10 @@ def register_socket_handlers(
         ws_manager.client_connected()
 
         # Join appropriate room based on authenticated user session
-        _revalidate()
+        if not _revalidate():
+            # Stays connected without a room. The next request_status event joins one.
+            emit("error", {"message": "Failed to get status"})
+            return
         is_admin, db_user_id, can_access_status = resolve_status_scope()
         sid = _get_request_sid()
         if sid is None:
@@ -99,7 +108,9 @@ def register_socket_handlers(
     def handle_status_request() -> None:
         """Handle manual status request from client."""
         try:
-            _revalidate()
+            if not _revalidate():
+                emit("error", {"message": "Failed to get status"})
+                return
             is_admin, db_user_id, can_access_status = resolve_status_scope()
             sid = _get_request_sid()
             if sid is None:

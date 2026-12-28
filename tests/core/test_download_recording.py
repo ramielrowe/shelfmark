@@ -523,3 +523,42 @@ def test_terminal_hook_returns_false_when_history_finalization_fails_operational
         patch.object(_recording(), "notify_user"),
     ):
         assert _terminal_hook()("t-op", QueueStatus.COMPLETE, _task()) is False
+
+
+def test_notifications_wait_until_the_download_is_recorded(main_module, services):
+    """The queue runs the hook again after an outage, and must not notify twice."""
+    services.history.finalize_download.side_effect = [DatabaseUnavailableError("down"), None]
+    with (
+        patch.object(_recording(), "notify_admin") as notify_admin,
+        patch.object(_recording(), "notify_user") as notify_user,
+    ):
+        assert _terminal_hook()("t1", QueueStatus.COMPLETE, _task()) is False
+        notify_admin.assert_not_called()
+        assert _terminal_hook()("t1", QueueStatus.COMPLETE, _task()) is True
+
+    notify_admin.assert_called_once()
+    notify_user.assert_called_once()
+
+
+def test_an_outage_while_notifying_does_not_stop_the_recording(main_module, services):
+    with (
+        patch.object(_recording(), "notify_admin", side_effect=DatabaseUnavailableError("down")),
+        patch.object(_recording(), "notify_user", side_effect=DatabaseUnavailableError("down")),
+    ):
+        assert _terminal_hook()("t1", QueueStatus.COMPLETE, _task()) is True
+
+    services.history.finalize_download.assert_called_once()
+
+
+def test_a_request_that_could_not_be_reopened_is_tried_again(main_module, services):
+    with (
+        patch.object(_recording(), "notify_admin") as notify_admin,
+        patch.object(_recording(), "notify_user"),
+        patch.object(backend, "can_retry_download_task", return_value=False),
+        patch.object(
+            _recording(), "reopen_failed_request", side_effect=DatabaseUnavailableError("down")
+        ),
+    ):
+        assert _terminal_hook()("t1", QueueStatus.ERROR, _task(request_id=42)) is False
+
+    notify_admin.assert_not_called()

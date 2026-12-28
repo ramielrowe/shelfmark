@@ -76,6 +76,27 @@ def test_encoded_characters_and_extra_settings_are_understood():
     assert settings["application_name"] == "shelfmark"
 
 
+def test_a_url_may_name_several_servers():
+    settings = postgres._connection_settings("postgresql://app:s3cret@one,two/shelfmark")
+
+    assert settings["host"] == "one,two"
+
+
+def test_start_up_waits_for_postgres_once(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(postgres.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        postgres.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds)
+    )
+    shelf = PostgresDatabase(_DOWN)
+
+    for _ in range(2):
+        with pytest.raises(DatabaseUnavailableError):
+            shelf.prepare()
+
+    assert now[0] == postgres._STARTUP_TIMEOUT_SECONDS
+
+
 def test_starting_without_postgres_says_why_but_not_the_password(postgres_is_down):
     with pytest.raises(DatabaseUnavailableError, match="Could not connect") as failed:
         app_database().prepare()
@@ -90,6 +111,43 @@ def test_a_users_settings_are_not_replaced_by_the_global_ones(postgres_is_down):
             config.get("BOOKS_OUTPUT_MODE", "folder", user_id=1)
 
     assert config.get("BOOKS_OUTPUT_MODE", "folder") == "folder"
+
+
+def test_a_second_reader_waits_for_the_users_settings(monkeypatch, tmp_path):
+    """It must not take the first reader's attempt for "this install has no accounts"."""
+    from shelfmark.core import user_db
+
+    users = user_db.open_user_db(str(tmp_path / "users.db"))
+    user = users.create_user(username="reader")
+    users.set_user_settings(user["id"], {"BOOKS_OUTPUT_MODE": "email"})
+    opening, go_on = threading.Event(), threading.Event()
+
+    def open_slowly():
+        opening.set()
+        assert go_on.wait(10)
+        return users
+
+    monkeypatch.setattr(user_db, "open_user_db", open_slowly)
+    config.refresh(force=True)
+    found = []
+
+    def read():
+        found.append(config._get_user_settings(user["id"]).get("BOOKS_OUTPUT_MODE"))
+
+    try:
+        first, second = threading.Thread(target=read), threading.Thread(target=read)
+        first.start()
+        assert opening.wait(10)
+        second.start()
+        second.join(0.2)
+        go_on.set()
+        first.join(10)
+        second.join(10)
+    finally:
+        monkeypatch.undo()
+        config.refresh(force=True)
+
+    assert found == ["email", "email"]
 
 
 def test_a_book_is_not_filed_under_a_missing_user_name(postgres_is_down):

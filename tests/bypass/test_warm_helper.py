@@ -656,3 +656,17 @@ def test_failed_dns_apply_is_retried_on_the_next_request(monkeypatch):
     internal_bypasser._apply_parent_dns_config(config)
 
     assert calls == [("google", None, True), ("google", None, True)]
+
+
+def test_the_browser_helper_is_not_given_the_database_password(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://app:s3cret@db/shelfmark")
+    started = []
+    monkeypatch.setattr(
+        internal_bypasser.subprocess, "Popen", lambda *_args, **kwargs: started.append(kwargs)
+    )
+
+    internal_bypasser._BypassHelper()._spawn()
+
+    assert "DATABASE_URL" not in started[0]["env"]
