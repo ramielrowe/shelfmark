@@ -3,11 +3,12 @@
 Storage classes such as ``UserDB`` are written against ``Database`` and never open a connection
 themselves. ``read()`` is for queries. ``write()`` is one transaction that is saved when the
 block ends and undone if it raises, and only one runs at a time, so a check made inside the
-block still holds when the block writes.
+block still holds when the block writes. It should do nothing slow, because every other writer
+waits for it.
 
-Inside a ``write()``, further reads and writes by the same thread join it. That is how several
-calls, such as a check and the change that depends on it, become one step. Such a block should
-do nothing slow, because every other writer waits for it.
+Inside a ``write()``, further reads and writes of the same ``Database`` object by the same
+thread join it. That is how several calls, such as a check and the change that depends on it,
+become one step.
 
 Not for databases Shelfmark only reads from, such as a Calibre library.
 """
@@ -124,8 +125,9 @@ class TransactionalDatabase(ABC):
 
     def __init__(self) -> None:
         """Start with nobody writing."""
-        # Threads queue here first. SQLite's own wait polls with a growing delay, and on
-        # Postgres every waiting writer would hold a connection.
+        # Threads that share this object queue here first. SQLite's own wait polls with a
+        # growing delay and holds up every greenlet of the process, and on Postgres every
+        # waiting writer would hold a connection.
         self._write_lock = threading.Lock()
         self._current = threading.local()
 
@@ -246,7 +248,7 @@ def app_database() -> Database:
 
 
 def run_script(conn: Connection, script: str) -> None:
-    """Run several statements, each ending in ``;`` at the end of a line, in one transaction."""
+    """Run several statements, each ending in ``;`` at the end of a line."""
     for statement in script.split(";\n"):
         if statement.strip():
             conn.execute(statement)
