@@ -268,3 +268,24 @@ def test_note_possible_dns_interference_no_detection_keeps_flag_false(monkeypatc
 
     assert network.note_possible_dns_interference("annas-archive.pk") is False
     assert network.dns_interference_detected() is False
+
+
+def test_the_replacement_resolvers_take_the_same_names_as_the_original():
+    """psycopg passes ``type`` by name, and it is not the only library that may."""
+    import socket
+
+    import shelfmark.download.network as network
+
+    for resolver in (
+        network.create_system_failover_getaddrinfo(),
+        network.create_custom_getaddrinfo(lambda _host: [], lambda _host: []),
+    ):
+        [found] = resolver(
+            host="127.0.0.1",
+            port=80,
+            family=socket.AF_INET,
+            type=socket.SOCK_STREAM,
+            proto=socket.IPPROTO_TCP,
+            flags=0,
+        )
+        assert found[4] == ("127.0.0.1", 80)

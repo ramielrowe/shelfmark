@@ -1305,7 +1305,6 @@ def resolve_destination(
     ``allow_mirrors`` off leaves mirrors no exception, for a URL that a user wrote.
     """
     resolver = socket.getaddrinfo if use_custom_dns else original_getaddrinfo
-    # Positional: the custom DNS wrappers name the type parameter socket_type.
     resolved = resolver(hostname, port, allowed_gai_family(), socket.SOCK_STREAM)
     addresses = _answered_addresses(resolved)
     if not addresses:
@@ -1656,7 +1655,7 @@ def create_custom_getaddrinfo(
         host: str | bytes | None,
         port: str | bytes | int | None,
         family: int = 0,
-        socket_type: int = 0,
+        type: int = 0,  # noqa: A002 - callers such as psycopg pass it by name
         proto: int = 0,
         flags: int = 0,
     ) -> Sequence[tuple[AddressFamily, SocketKind, int, str, tuple[Any, ...]]]:
@@ -1698,7 +1697,7 @@ def create_custom_getaddrinfo(
             or (skip_check and skip_check(host_str))
         ):
             # Quietly bypass custom resolution for IP/local targets
-            res = original_getaddrinfo(host, port, family, socket_type, proto, flags)
+            res = original_getaddrinfo(host, port, family, type, proto, flags)
             _log_results("system resolver (bypass)", "system", res)
             return res
 
@@ -1712,7 +1711,7 @@ def create_custom_getaddrinfo(
                     [
                         (
                             socket.AF_INET,
-                            cast("SocketKind", socket_type),
+                            cast("SocketKind", type),
                             proto,
                             "",
                             (answer, port_int),
@@ -1753,7 +1752,7 @@ def create_custom_getaddrinfo(
             "Custom DNS returned no addresses for %s; falling back to system resolver", host_str
         )
         try:
-            res = original_getaddrinfo(host, port, family, socket_type, proto, flags)
+            res = original_getaddrinfo(host, port, family, type, proto, flags)
             _log_results("system resolver (fallback)", "system", res)
         except OSError:
             logger.exception("System DNS resolution also failed for %s", host_str)
@@ -1763,7 +1762,7 @@ def create_custom_getaddrinfo(
                 return [
                     (
                         socket.AF_INET,
-                        cast("SocketKind", socket_type),
+                        cast("SocketKind", type),
                         proto,
                         "",
                         (host_str, port_int),
@@ -1787,13 +1786,13 @@ def create_system_failover_getaddrinfo() -> Callable[
         host: str | bytes | None,
         port: str | bytes | int | None,
         family: int = 0,
-        socket_type: int = 0,
+        type: int = 0,  # noqa: A002 - callers such as psycopg pass it by name
         proto: int = 0,
         flags: int = 0,
     ) -> Sequence[tuple[AddressFamily, SocketKind, int, str, tuple[Any, ...]]]:
         host_str = _decode_host(host)
         try:
-            return original_getaddrinfo(host, port, family, socket_type, proto, flags)
+            return original_getaddrinfo(host, port, family, type, proto, flags)
         except OSError as e:
             if host_str not in _switch_logged:
                 logger.warning("System DNS resolution failed for %s: %s", host_str, e)
@@ -1809,7 +1808,7 @@ def create_system_failover_getaddrinfo() -> Callable[
                     logger.info("Switching DNS provider after system DNS failure for %s", host_str)
                     _switch_logged.add(host_str)
                 if switch_dns_provider():
-                    return socket.getaddrinfo(host, port, family, socket_type, proto, flags)
+                    return socket.getaddrinfo(host, port, family, type, proto, flags)
             raise
 
     return system_failover_getaddrinfo
