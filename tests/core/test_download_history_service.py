@@ -9,6 +9,7 @@ import pytest
 
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.user_db import UserDB
+from tests.core import db_rows
 
 
 def test_iso_to_epoch_treats_naive_sqlite_timestamp_as_utc():
@@ -181,3 +182,106 @@ def test_an_existing_database_gains_the_identity_column():
         columns = {row[1] for row in conn.execute("PRAGMA table_info(download_history)")}
         conn.close()
         assert "download_identity" in columns
+
+
+class TestQueries:
+    @pytest.fixture
+    def user_db(self, tmp_path):
+        db = UserDB(str(tmp_path / "users.db"))
+        db.initialize()
+        return db
+
+    @pytest.fixture
+    def history(self, user_db):
+        return DownloadHistoryService(user_db.db_path)
+
+    @staticmethod
+    def _request(user_db, user_id, book_data):
+        return user_db.create_request(
+            user_id=user_id,
+            content_type="ebook",
+            request_level="book",
+            policy_mode="request_book",
+            book_data=book_data,
+        )["id"]
+
+    @staticmethod
+    def _download(history, task_id, *, request_id=None, status="complete", message=None):
+        history.record_download(
+            task_id=task_id,
+            user_id=None,
+            username=None,
+            request_id=request_id,
+            source="prowlarr",
+            source_display_name=None,
+            title="A release",
+            author=None,
+            file_format=None,
+            size=None,
+            preview=None,
+            content_type="book (fiction)",
+            downloads=None,
+            origin="requested",
+        )
+        if status != "active":
+            history.finalize_download(task_id=task_id, final_status=status, status_message=message)
+
+    def test_the_latest_download_of_each_request_wins(self, history):
+        # More requests than one statement may ask about.
+        for request_id in range(1, 502):
+            self._download(history, f"first-{request_id}", request_id=request_id, status="error")
+        self._download(history, "second", request_id=501)
+
+        latest = history.latest_by_request(list(range(1, 600)))
+
+        assert len(latest) == 501
+        assert latest[1]["final_status"] == "error"
+        assert latest[501]["final_status"] == "complete"
+        assert history.latest_by_request([]) == {}
+
+    def test_queued_since_counts_one_source_and_the_time_it_was_queued(self, history, user_db):
+        for task_id in ("mine", "early", "elsewhere"):
+            self._download(history, task_id)
+        db_rows.execute(
+            user_db.db_path,
+            "UPDATE download_history SET queued_at = '2026-01-01T00:00:00+00:00' "
+            "WHERE task_id = 'early'",
+        )
+        db_rows.execute(
+            user_db.db_path,
+            "UPDATE download_history SET source = 'slskd' WHERE task_id = 'elsewhere'",
+        )
+
+        queued = history.list_queued_since("2026-02-01T00:00:00+00:00", source="prowlarr")
+
+        assert [row["task_id"] for row in queued] == ["mine"]
+
+    def test_ended_since_goes_by_the_end_and_not_the_start(self, history, user_db):
+        for task_id in ("long", "over"):
+            self._download(history, task_id, status="error", message="failed")
+        db_rows.execute(
+            user_db.db_path, "UPDATE download_history SET queued_at = '2026-01-01T00:00:00+00:00'"
+        )
+        db_rows.execute(
+            user_db.db_path,
+            "UPDATE download_history SET terminal_at = queued_at WHERE task_id = 'over'",
+        )
+
+        ended = history.list_ended_since("2026-02-01T00:00:00+00:00")
+
+        assert [row["task_id"] for row in ended] == ["long"]
+
+    def test_requested_books_name_the_book_and_not_the_release(self, user_db, history):
+        user = user_db.create_user(username="alice")["id"]
+        wanted = self._request(user_db, user, {"provider": "hardcover", "provider_id": 42})
+        failed = self._request(user_db, user, {"provider": "hardcover", "provider_id": "43"})
+        unidentified = self._request(user_db, user, {"title": "No id"})
+        self._download(history, "wanted", request_id=wanted)
+        self._download(history, "failed", request_id=failed, status="error")
+        self._download(history, "unidentified", request_id=unidentified)
+        self._download(history, "no request")
+
+        [book] = history.list_requested_books()
+
+        assert (book["provider"], book["provider_id"]) == ("hardcover", "42")
+        assert (book["content_type"], book["final_status"]) == ("ebook", "complete")

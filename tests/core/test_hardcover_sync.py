@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from shelfmark.core import hardcover_scheduler, hardcover_sync, library_index
+from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.request_helpers import now_utc_iso
 from shelfmark.core.search_deadline import SearchDeadline
 from shelfmark.core.user_db import UserDB
@@ -217,8 +218,9 @@ def test_existing_request_keys_pair_provider_id_with_content_type(user_db):
 
 
 def _already_downloaded(db_path, *args, **kwargs):
-    with hardcover_sync._history_connection(db_path) as conn:
-        return hardcover_sync._already_downloaded(conn, *args, **kwargs)
+    history = DownloadHistoryService(db_path) if db_path else None
+    requested_books = hardcover_sync._requested_books(history)
+    return hardcover_sync._already_downloaded(requested_books, *args, **kwargs)
 
 
 def test_already_downloaded_is_keyed_on_the_request_book_not_the_release_title(user_db, db_path):
@@ -326,24 +328,43 @@ class TestSyncWishlist:
             "shelfmark.core.library_index.is_in_library", lambda *_args, **_kwargs: False
         )
 
-    def test_a_sync_pass_shares_one_history_connection(self, user_db, db_path, monkeypatch):
+    def test_a_download_that_starts_while_the_shelf_is_fetched_counts(
+        self, user_db, db_path, monkeypatch
+    ):
+        other = user_db.create_user(username="other", role="user")
+        reader = user_db.create_user(username="reader", role="user")
+        request_id = _request(user_db, other["id"], "1")
+        provider = _Provider({1: [[_book("1", "One")]]})
+        fetch = provider._fetch_current_user_books_by_status
+
+        def slow_fetch(*args):
+            _insert_history(db_path, title="One", author="x", request_id=request_id)
+            return fetch(*args)
+
+        provider._fetch_current_user_books_by_status = slow_fetch
+        self._use_provider(monkeypatch, provider)
+
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=reader["id"]
+        )
+
+        assert (summary["added"], summary["skipped"]) == (0, 1)
+
+    def test_a_shelf_reads_the_history_once(self, user_db, db_path, monkeypatch):
         user_db.create_user(username="admin", role="admin")
         provider = _Provider({1: [[_book(1, "One"), _book(2, "Two"), _book(3, "Three")]]})
         self._use_provider(monkeypatch, provider)
-        seen = []
-        real = hardcover_sync._already_downloaded
+        history = DownloadHistoryService(db_path)
+        reads = []
+        real = history.list_requested_books
+        monkeypatch.setattr(
+            history, "list_requested_books", lambda: (reads.append("read"), real())[1]
+        )
 
-        def _spy(conn, *args, **kwargs):
-            seen.append(conn)
-            return real(conn, *args, **kwargs)
+        summary = hardcover_sync.sync_wishlist(user_db, history=history)
 
-        monkeypatch.setattr(hardcover_sync, "_already_downloaded", _spy)
-
-        hardcover_sync.sync_wishlist(user_db, db_path=db_path)
-
-        assert len(seen) > 1
-        assert seen[0] is not None
-        assert all(conn is seen[0] for conn in seen)
+        assert summary["added"] > 1
+        assert reads == ["read"]
 
     def _use_provider(self, monkeypatch, provider):
         monkeypatch.setattr(hardcover_sync, "_build_provider", lambda *_args: provider)
@@ -356,7 +377,9 @@ class TestSyncWishlist:
 
         user = user_db.create_user(username="reader", role="user")
         self._use_provider(monkeypatch, _Provider({1: [[_book(1, "Dungeon Crawler Carl")]]}))
-        hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
         row = user_db.list_requests(user_id=user["id"])[0]
         monkeypatch.setattr(
             auto_download, "app_config", _Config(AUTO_DOWNLOAD_FULFIL_BOOK_REQUESTS=True)
@@ -394,7 +417,9 @@ class TestSyncWishlist:
         self._use_provider(monkeypatch, provider)
 
         with hardcover_scheduler._in_cycle(deadline):
-            summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+            summary = hardcover_sync.sync_wishlist(
+                user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+            )
 
         assert provider.calls == [(1, 1, 25)]  # page 2 was never asked for
         # The cycle is out of time, so nothing is requested from what was read; the next
@@ -411,7 +436,9 @@ class TestSyncWishlist:
 
         self._use_provider(monkeypatch, _Down({}))
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
 
         assert summary["errors"] >= 1
         assert summary["added"] == 0
@@ -429,7 +456,9 @@ class TestSyncWishlist:
 
         self._use_provider(monkeypatch, _Flaky({}))
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
 
         assert summary["added"] == 1
         assert summary["errors"] >= 1
@@ -446,7 +475,9 @@ class TestSyncWishlist:
         )
         self._use_provider(monkeypatch, provider)
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
 
         assert summary == {"added": 2, "skipped": 0, "in_library": 0, "errors": 0}
         assert provider.calls == [(1, 1, 25), (1, 2, 25)]
@@ -469,7 +500,9 @@ class TestSyncWishlist:
         )
         self._use_provider(monkeypatch, _Provider({1: [[_book(1, "Dungeon Crawler Carl")]]}))
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
 
         assert summary == {"added": 0, "skipped": 1, "in_library": 0, "errors": 0}
         assert user_db.list_requests() == []
@@ -484,7 +517,9 @@ class TestSyncWishlist:
         )
         self._use_provider(monkeypatch, _Provider({1: [[_book(1, "Dungeon Crawler Carl")]]}))
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
 
         assert summary["added"] == 1
 
@@ -493,7 +528,9 @@ class TestSyncWishlist:
         user_db.set_user_settings(admin["id"], {"REQUEST_POLICY_DEFAULT_AUDIOBOOK": "blocked"})
         self._use_provider(monkeypatch, _Provider({1: [[_book(1, "Dungeon Crawler Carl")]]}))
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=admin["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=admin["id"]
+        )
 
         assert summary["added"] == 1
 
@@ -506,7 +543,9 @@ class TestSyncWishlist:
         deadline.event.set()
 
         with hardcover_scheduler._in_cycle(deadline):
-            summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+            summary = hardcover_sync.sync_wishlist(
+                user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+            )
 
         assert summary["added"] == 0
         assert summary["errors"] >= 1
@@ -556,7 +595,9 @@ class TestSyncWishlist:
         )
         self._use_provider(monkeypatch, provider)
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
 
         assert summary == {"added": 1, "skipped": 3, "in_library": 1, "errors": 0}
         titles = sorted(
@@ -577,7 +618,9 @@ class TestSyncWishlist:
 
         monkeypatch.setattr("shelfmark.core.library_index.require_ready", _down)
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
 
         # Skipping is the safe side: syncing now would request books the library already holds.
         assert summary == {"added": 0, "skipped": 0, "in_library": 0, "errors": 1}
@@ -604,7 +647,9 @@ class TestSyncWishlist:
 
         monkeypatch.setattr("shelfmark.core.library_index.require_ready", _ready)
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
 
         assert checked == ["ebook"]
         assert summary == {"added": 1, "skipped": 1, "in_library": 0, "errors": 0}
@@ -621,7 +666,9 @@ class TestSyncWishlist:
             hardcover_sync, "_build_provider", lambda *args: built.append(args) or _Provider({})
         )
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=user["id"]
+        )
 
         assert summary == {"added": 0, "skipped": 0, "in_library": 0, "errors": 0}
         assert built == []
@@ -680,7 +727,7 @@ class TestSyncWishlist:
     def test_unavailable_provider_counts_as_error(self, user_db, db_path, monkeypatch):
         self._use_provider(monkeypatch, None)
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path)
+        summary = hardcover_sync.sync_wishlist(user_db, history=DownloadHistoryService(db_path))
 
         assert summary == {"added": 0, "skipped": 0, "in_library": 0, "errors": 1}
         assert user_db.list_requests() == []
@@ -702,7 +749,7 @@ class TestResolveRequestOwner:
     def test_sync_without_admin_counts_an_error_and_creates_nothing(self, user_db, db_path):
         user_db.create_user(username="reader", role="user")
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path)
+        summary = hardcover_sync.sync_wishlist(user_db, history=DownloadHistoryService(db_path))
 
         assert summary == {"added": 0, "skipped": 0, "in_library": 0, "errors": 1}
         assert user_db.list_requests() == []
@@ -713,7 +760,7 @@ class TestResolveRequestOwner:
         provider = _Provider({1: [[_book(1, "Dungeon Crawler Carl")]]})
         monkeypatch.setattr(hardcover_sync, "_build_provider", lambda *_args: provider)
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path)
+        summary = hardcover_sync.sync_wishlist(user_db, history=DownloadHistoryService(db_path))
 
         assert summary["added"] == 1
         assert user_db.list_requests()[0]["user_id"] == admin["id"]
@@ -791,11 +838,15 @@ class TestPerUserTokens:
         provider = _Provider({1: [[_book(1, "Dungeon Crawler Carl")]]})
         monkeypatch.setattr(hardcover_sync, "_build_provider", lambda *_args: provider)
 
-        first = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=reader["id"])
+        first = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=reader["id"]
+        )
         assert first["added"] == 1
         assert user_db.list_requests()[0]["user_id"] == reader["id"]
 
-        second = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=reader["id"])
+        second = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=reader["id"]
+        )
         assert second["added"] == 0
         assert second["skipped"] == 1
 
@@ -808,9 +859,11 @@ class TestPerUserTokens:
         provider = _Provider({1: [[_book(1, "Dungeon Crawler Carl")]]})
         monkeypatch.setattr(hardcover_sync, "_build_provider", lambda *_args: provider)
 
-        hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=first_reader["id"])
+        hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=first_reader["id"]
+        )
         summary = hardcover_sync.sync_wishlist(
-            user_db, db_path=db_path, user_id=second_reader["id"]
+            user_db, history=DownloadHistoryService(db_path), user_id=second_reader["id"]
         )
 
         assert summary["added"] == 1
@@ -869,7 +922,9 @@ class TestSyncBothFormats:
             ),
         )
 
-        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=admin["id"])
+        summary = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=admin["id"]
+        )
 
         assert summary == {"added": 1, "skipped": 0, "in_library": 1, "errors": 0}
         assert checked == ["ebook", "audiobook"]
@@ -883,8 +938,12 @@ class TestSyncBothFormats:
         provider = _Provider({1: [[_book(1, "Dungeon Crawler Carl")]]})
         monkeypatch.setattr(hardcover_sync, "_build_provider", lambda *_args: provider)
 
-        first = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=admin["id"])
-        second = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=admin["id"])
+        first = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=admin["id"]
+        )
+        second = hardcover_sync.sync_wishlist(
+            user_db, history=DownloadHistoryService(db_path), user_id=admin["id"]
+        )
 
         assert first["added"] == 2
         assert second == {"added": 0, "skipped": 2, "in_library": 0, "errors": 0}

@@ -26,6 +26,8 @@ logger = setup_logger(__name__)
 VALID_TERMINAL_STATUSES = frozenset(s.value for s in TERMINAL_QUEUE_STATUSES)
 ACTIVE_DOWNLOAD_STATUS = "active"
 VALID_ORIGINS = frozenset({"direct", "requested"})
+# A database limits how many values one statement may carry.
+_MAX_IDS_PER_QUERY = 500
 
 
 def _is_convertible_to_int(
@@ -461,6 +463,80 @@ class DownloadHistoryService:
                 (normalized_user_id,),
             ).fetchall()
             return [str(row["task_id"]) for row in rows]
+
+    def list_queued_since(self, since: str, *, source: str) -> list[dict[str, Any]]:
+        """Return status, message and retry payload of downloads from ``source`` queued since."""
+        with self._db.read() as conn:
+            rows = conn.execute(
+                "SELECT task_id, final_status, status_message, retry_payload "
+                "FROM download_history WHERE source = ? AND queued_at >= ?",
+                (source, since),
+            ).fetchall()
+            return [row for row in map(self._row_to_dict, rows) if row is not None]
+
+    def list_ended_since(self, since: str) -> list[dict[str, Any]]:
+        """Return source, task id, status and message of downloads last changed since ``since``."""
+        with self._db.read() as conn:
+            rows = conn.execute(
+                "SELECT task_id, source, final_status, status_message FROM download_history "
+                "WHERE COALESCE(terminal_at, queued_at) >= ?",
+                (since,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def latest_by_request(self, request_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Return the newest status, message and end time of each request's downloads.
+
+        A request without a download is absent. Newest by when it was queued: a reused release
+        keeps its old row id, so id order is not chronological.
+        """
+        latest: dict[int, dict[str, Any]] = {}
+        if not request_ids:
+            return latest
+        with self._db.read() as conn:
+            for start in range(0, len(request_ids), _MAX_IDS_PER_QUERY):
+                chunk = request_ids[start : start + _MAX_IDS_PER_QUERY]
+                marks = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    "SELECT request_id, final_status, status_message, terminal_at "  # noqa: S608 - placeholders only
+                    f"FROM download_history WHERE request_id IN ({marks}) ORDER BY queued_at, id",
+                    chunk,
+                ).fetchall()
+                latest.update({int(row["request_id"]): dict(row) for row in rows})
+        return latest
+
+    def list_requested_books(self) -> list[dict[str, Any]]:
+        """Return each finished or running download made for a request, with the book asked for.
+
+        ``provider``, ``provider_id`` and ``content_type`` are the request's: the history row
+        holds the release's title and the source's own content label, neither of which compares
+        to a book.
+        """
+        with self._db.read() as conn:
+            rows = conn.execute(
+                "SELECT h.final_status, h.terminal_at, r.content_type, r.book_data "
+                "FROM download_history AS h "
+                "JOIN download_requests AS r ON r.id = h.request_id "
+                "WHERE h.final_status IN ('complete', ?)",
+                (ACTIVE_DOWNLOAD_STATUS,),
+            ).fetchall()
+        books: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                book = json.loads(row["book_data"])
+            except ValueError:
+                continue
+            if isinstance(book, dict) and book.get("provider_id") is not None:
+                books.append(
+                    {
+                        "provider": book.get("provider"),
+                        "provider_id": str(book["provider_id"]),
+                        "content_type": row["content_type"],
+                        "final_status": row["final_status"],
+                        "terminal_at": row["terminal_at"],
+                    }
+                )
+        return books
 
     def list_recent(
         self,

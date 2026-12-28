@@ -15,7 +15,6 @@ Design goals:
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import sqlite3
@@ -69,6 +68,7 @@ from shelfmark.download.postprocess.policy import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+    from shelfmark.core.download_history_service import DownloadHistoryService
     from shelfmark.core.user_db import UserDB
     from shelfmark.metadata_providers import BookMetadata
     from shelfmark.release_sources import Release
@@ -675,38 +675,30 @@ MAX_COMPLAINT_CHECKS = 5
 
 
 def recent_failed_peers(
-    db_path: str | None, *, now: datetime | None = None, days: int = DEAD_PEER_DAYS
+    history: DownloadHistoryService | None,
+    *,
+    now: datetime | None = None,
+    days: int = DEAD_PEER_DAYS,
 ) -> frozenset[str]:
     """Soulseek peers that failed a transfer in the last ``days`` and delivered nothing in it."""
-    if not db_path:
+    if history is None:
         return frozenset()
     since = ((now or datetime.now(UTC)) - timedelta(days=days)).isoformat(timespec="seconds")
     try:
-        conn = sqlite3.connect(db_path)
-        try:
-            rows = conn.execute(
-                "SELECT final_status, status_message, retry_payload FROM download_history "
-                "WHERE source = 'slskd' AND queued_at >= ?",
-                (since,),
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = history.list_queued_since(since, source="slskd")
     except sqlite3.Error as exc:
         logger.debug("auto-download: could not read recent Soulseek failures: %s", exc)
         return frozenset()
     failed: set[str] = set()
     delivered: set[str] = set()
-    for final_status, message, payload in rows:
-        try:
-            context = (json.loads(payload) if payload else {}).get("retry_source_context") or {}
-        except ValueError, AttributeError:
-            continue
+    for row in rows:
+        context = (row["retry_payload"] or {}).get("retry_source_context") or {}
         peer = str(context.get("username") or "").strip() if isinstance(context, dict) else ""
         if not peer:
             continue
-        if final_status == "complete":
+        if row["final_status"] == "complete":
             delivered.add(peer)
-        elif final_status == "error" and str(message or "").lower().startswith(
+        elif row["final_status"] == "error" and str(row["status_message"] or "").lower().startswith(
             _PEER_FAILURE_MESSAGES
         ):
             failed.add(peer)
@@ -736,7 +728,7 @@ def failed_release_retry_days() -> int:
 
 
 def recent_failed_releases(
-    db_path: str | None, *, now: datetime | None = None, days: int | None = None
+    history: DownloadHistoryService | None, *, now: datetime | None = None, days: int | None = None
 ) -> frozenset[tuple[str, str]]:
     """Releases (source, source_id) whose latest download failed within the last ``days``.
 
@@ -744,27 +736,20 @@ def recent_failed_releases(
     older than that no longer counts against the release, whatever a request remembers. A release
     that completed in the window is not failed.
     """
-    if not db_path:
+    if history is None:
         return frozenset()
     window = failed_release_retry_days() if days is None else days
     since = ((now or datetime.now(UTC)) - timedelta(days=window)).isoformat(timespec="seconds")
     try:
-        conn = sqlite3.connect(db_path)
-        try:
-            rows = conn.execute(
-                "SELECT task_id, source, final_status, status_message FROM download_history "
-                "WHERE COALESCE(terminal_at, queued_at) >= ?",
-                (since,),
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = history.list_ended_since(since)
     except sqlite3.Error as exc:
         logger.debug("auto-download: could not read recent failed releases: %s", exc)
         return frozenset()
     failed: set[tuple[str, str]] = set()
     delivered: set[tuple[str, str]] = set()
-    for task_id, source, final_status, message in rows:
-        key = (str(source), str(task_id))
+    for row in rows:
+        key = (str(row["source"]), str(row["task_id"]))
+        final_status, message = row["final_status"], row["status_message"]
         if final_status == "complete":
             delivered.add(key)
         elif final_status in ("cancelled", "error") and not str(message or "").lower().startswith(
@@ -775,7 +760,7 @@ def recent_failed_releases(
 
 
 def recent_dead_releases(
-    db_path: str | None, *, now: datetime | None = None, days: int | None = None
+    history: DownloadHistoryService | None, *, now: datetime | None = None, days: int | None = None
 ) -> frozenset[tuple[str, str]]:
     """Releases (source, source_id) that stalled or had no seeders in the last ``days``.
 
@@ -783,27 +768,20 @@ def recent_dead_releases(
     so a torrent that died for one book was picked again for the next. A release that also
     completed in the window is not dead.
     """
-    if not db_path:
+    if history is None:
         return frozenset()
     window = failed_release_retry_days() if days is None else days
     since = ((now or datetime.now(UTC)) - timedelta(days=window)).isoformat(timespec="seconds")
     try:
-        conn = sqlite3.connect(db_path)
-        try:
-            rows = conn.execute(
-                "SELECT task_id, source, final_status, status_message FROM download_history "
-                "WHERE source != 'slskd' AND COALESCE(terminal_at, queued_at) >= ?",
-                (since,),
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = [row for row in history.list_ended_since(since) if row["source"] != "slskd"]
     except sqlite3.Error as exc:
         logger.debug("auto-download: could not read recent dead releases: %s", exc)
         return frozenset()
     dead: set[tuple[str, str]] = set()
     delivered: set[tuple[str, str]] = set()
-    for task_id, source, final_status, message in rows:
-        key = (str(source), str(task_id))
+    for row in rows:
+        key = (str(row["source"]), str(row["task_id"]))
+        final_status, message = row["final_status"], row["status_message"]
         if final_status == "complete":
             delivered.add(key)
         elif final_status in ("cancelled", "error") and str(message or "").lower().startswith(
@@ -1051,33 +1029,7 @@ def _last_delivery_change(row: dict[str, Any]) -> datetime | None:
     return None
 
 
-def _latest_history(db_path: str, request_ids: list[int]) -> dict[int, tuple[str, str | None]]:
-    """The newest (status, message) in download_history per request id; none means absent.
-
-    Newest by when it was queued: a reused release keeps its old row id, so id order is not
-    chronological.
-    """
-    latest: dict[int, tuple[str, str | None]] = {}
-    if not request_ids:
-        return latest
-    conn = sqlite3.connect(db_path)
-    try:
-        for start in range(0, len(request_ids), 500):
-            chunk = request_ids[start : start + 500]
-            marks = ",".join("?" * len(chunk))
-            rows = conn.execute(
-                "SELECT request_id, final_status, status_message FROM download_history "  # noqa: S608 - placeholders only
-                f"WHERE request_id IN ({marks}) ORDER BY queued_at, id",
-                chunk,
-            )
-            for request_id, final_status, status_message in rows:
-                latest[int(request_id)] = (str(final_status), status_message)
-    finally:
-        conn.close()
-    return latest
-
-
-def _failure_kind(latest: tuple[str, str | None] | None) -> str | None:
+def _failure_kind(latest: dict[str, Any] | None) -> str | None:
     """Why a request whose delivery never completed never arrived, from its latest history row.
 
     No row, a row still "active", or an error the startup sweep labelled "Interrupted" all mean
@@ -1087,7 +1039,7 @@ def _failure_kind(latest: tuple[str, str | None] | None) -> str | None:
     """
     if latest is None:
         return _INTERRUPTED
-    final_status, message = latest
+    final_status, message = latest["final_status"], latest["status_message"]
     if final_status == "active":
         return _INTERRUPTED
     if final_status == "error":
@@ -1140,7 +1092,9 @@ def _parse_moment(value: object) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
-def settle_delivery_states_from_history(user_db: UserDB, *, db_path: str | None) -> int:
+def settle_delivery_states_from_history(
+    user_db: UserDB, *, history: DownloadHistoryService | None
+) -> int:
     """Record how a download ended for requests that still say queued or downloading.
 
     The status poll does this while someone watches. Here the history decides: the newest row of
@@ -1149,7 +1103,7 @@ def settle_delivery_states_from_history(user_db: UserDB, *, db_path: str | None)
     "active", or one that ended before the request was fulfilled again, says nothing about the
     current attempt and is left alone. Returns how many requests were updated.
     """
-    if not db_path:
+    if history is None:
         return 0
     candidates = [
         row
@@ -1158,22 +1112,8 @@ def settle_delivery_states_from_history(user_db: UserDB, *, db_path: str | None)
     ]
     if not candidates:
         return 0
-    ids = [int(row["id"]) for row in candidates]
-    latest: dict[int, tuple[str, object]] = {}
     try:
-        conn = sqlite3.connect(db_path)
-        try:
-            for start in range(0, len(ids), 500):
-                chunk = ids[start : start + 500]
-                marks = ",".join("?" * len(chunk))
-                for request_id, final_status, terminal_at in conn.execute(
-                    "SELECT request_id, final_status, terminal_at FROM download_history "  # noqa: S608 - placeholders only
-                    f"WHERE request_id IN ({marks}) ORDER BY queued_at, id",
-                    chunk,
-                ):
-                    latest[int(request_id)] = (str(final_status), terminal_at)
-        finally:
-            conn.close()
+        latest = history.latest_by_request([int(row["id"]) for row in candidates])
     except sqlite3.Error as exc:
         logger.warning("auto-download: could not settle delivery states from history: %s", exc)
         return 0
@@ -1181,16 +1121,16 @@ def settle_delivery_states_from_history(user_db: UserDB, *, db_path: str | None)
     for row in candidates:
         request_id = int(row["id"])
         entry = latest.get(request_id)
-        if entry is None or entry[0] not in _SETTLED_STATUSES:
+        if entry is None or entry["final_status"] not in _SETTLED_STATUSES:
             continue
-        ended = _parse_moment(entry[1])
+        ended = _parse_moment(entry["terminal_at"])
         changed = _last_delivery_change(row)
         if ended is None or (changed is not None and ended <= changed):
             continue
         try:
             user_db.update_request(
                 request_id,
-                delivery_state=entry[0],
+                delivery_state=entry["final_status"],
                 delivery_updated_at=ended.isoformat(timespec="seconds"),
             )
         except sqlite3.Error as exc:
@@ -1200,7 +1140,7 @@ def settle_delivery_states_from_history(user_db: UserDB, *, db_path: str | None)
             "auto-download: request %s said %s but its download ended (%s); recorded",
             request_id,
             row.get("delivery_state"),
-            entry[0],
+            entry["final_status"],
         )
         settled += 1
     return settled
@@ -1210,7 +1150,7 @@ def reopen_stale_failures(
     user_db: UserDB,
     *,
     cooldown_days: int,
-    db_path: str | None,
+    history: DownloadHistoryService | None,
     provider_filter: str | None = "hardcover",
     max_reopen: int = MAX_RETRIES_PER_PASS,
     now: datetime | None = None,
@@ -1243,7 +1183,7 @@ def reopen_stale_failures(
     """
     if cooldown_days <= 0 and failure_cooldown is None:
         return 0
-    settle_delivery_states_from_history(user_db, db_path=db_path)
+    settle_delivery_states_from_history(user_db, history=history)
     moment = now or datetime.now(UTC)
     cutoff = moment - timedelta(days=cooldown_days) if cooldown_days > 0 else None
     failure_cutoff = moment - failure_cooldown if failure_cooldown is not None else None
@@ -1264,11 +1204,11 @@ def reopen_stale_failures(
         if changed is None or changed > earliest:
             continue
         stale.append((changed, row, state))
-    if not stale or not db_path:
+    if not stale or history is None:
         return 0
 
     try:
-        history = _latest_history(db_path, [int(row["id"]) for _, row, _ in stale])
+        latest = history.latest_by_request([int(row["id"]) for _, row, _ in stale])
     except sqlite3.Error as exc:
         logger.warning("auto-download: no retries this pass, could not read history: %s", exc)
         return 0
@@ -1282,7 +1222,7 @@ def reopen_stale_failures(
         request_id = int(row["id"])
         if not policy.may_fulfil(row):
             continue
-        kind = _failure_kind(history.get(request_id))
+        kind = _failure_kind(latest.get(request_id))
         if kind is None or (state == _CANCELLED and kind != _STALLED):
             continue
         if only_kinds is not None and kind not in only_kinds:
@@ -1943,7 +1883,7 @@ def retry_failed_downloads(
     queue_release: Callable[..., tuple[bool, str | None]],
     provider_filter: str | None = "hardcover",
     admin_user_id: int | None = None,
-    db_path: str | None = None,
+    history: DownloadHistoryService | None = None,
 ) -> dict[str, int] | None:
     """Pick another release for requests whose download just failed or stalled.
 
@@ -1959,7 +1899,7 @@ def retry_failed_downloads(
     reopen_stale_failures(
         user_db,
         cooldown_days=0,
-        db_path=db_path,
+        history=history,
         provider_filter=provider_filter,
         failure_cooldown=timedelta(minutes=minutes),
         only_kinds=frozenset({_FAILED, _STALLED}),
@@ -1986,7 +1926,7 @@ def retry_failed_downloads(
         queue_release=queue_release,
         provider_filter=provider_filter,
         admin_user_id=admin_user_id,
-        db_path=db_path,
+        history=history,
         only_request_ids=ids,
     )
 
@@ -1997,7 +1937,7 @@ def auto_download_pending(
     queue_release: Callable[..., tuple[bool, str | None]],
     provider_filter: str | None = "hardcover",
     admin_user_id: int | None = None,
-    db_path: str | None = None,
+    history: DownloadHistoryService | None = None,
     ignore_backoff: bool = False,
     only_request_ids: frozenset[int] | None = None,
 ) -> dict[str, int]:
@@ -2043,7 +1983,7 @@ def auto_download_pending(
         else reopen_stale_failures(
             user_db,
             cooldown_days=retry_days,
-            db_path=db_path,
+            history=history,
             provider_filter=provider_filter,
             owner_policy=owner_policy,
         )
@@ -2067,10 +2007,10 @@ def auto_download_pending(
         else coerce_int(app_config.get(BACKOFF_SETTING, DEFAULT_BACKOFF_MAX_DAYS), 0)
     )
 
-    dead_peers = recent_failed_peers(db_path)
-    dead_releases = recent_dead_releases(db_path)
+    dead_peers = recent_failed_peers(history)
+    dead_releases = recent_dead_releases(history)
     # Without a history to read there is no way to tell how old a failure is, so all count.
-    recent_failures = recent_failed_releases(db_path) if db_path else None
+    recent_failures = recent_failed_releases(history) if history is not None else None
     for row in pending:
         if only_request_ids is not None and int(row["id"]) not in only_request_ids:
             continue
