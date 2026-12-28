@@ -388,19 +388,6 @@ def register_admin_routes(
                 }
             ), 400
 
-        if (
-            role_changed
-            and user_fields["role"] != "admin"
-            and _auth_mode_requires_local_admin(g.auth_mode)
-            and _is_last_local_password_admin(user_db, user)
-        ):
-            return jsonify(
-                {
-                    "error": "Cannot remove admin role from the last local admin account",
-                    "message": _LAST_LOCAL_ADMIN_MESSAGE,
-                }
-            ), 400
-
         # Avoid unnecessary writes for no-op field updates.
         for field in ("role", "email", "display_name"):
             if field in user_fields and user_fields[field] == user.get(field):
@@ -425,8 +412,22 @@ def register_admin_routes(
         if password_hash is not None:
             user_fields["password_hash"] = password_hash
 
-        if user_fields:
-            user_db.update_user(user_id, **user_fields)
+        # One step, so that two admins demoted at once cannot both pass as not the last.
+        with user_db.transaction():
+            if (
+                user_fields.get("role", "admin") != "admin"
+                and _auth_mode_requires_local_admin(g.auth_mode)
+                and _is_last_local_password_admin(user_db, user)
+            ):
+                return jsonify(
+                    {
+                        "error": "Cannot remove admin role from the last local admin account",
+                        "message": _LAST_LOCAL_ADMIN_MESSAGE,
+                    }
+                ), 400
+
+            if user_fields:
+                user_db.update_user(user_id, **user_fields)
 
         # A new password revokes the user's sessions (update_user rotates the nonce). An admin
         # setting their own password keeps the session they did it from.
