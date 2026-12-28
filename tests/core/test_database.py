@@ -147,6 +147,27 @@ def test_what_a_write_has_checked_still_holds_when_it_writes(database, db_path, 
 
 
 @pytest.mark.sqlite_only
+def test_a_thread_waits_its_turn_before_it_opens_the_file(database, monkeypatch):
+    """SQLite's own wait would stop the other greenlets too, also the one it waits for."""
+    opened = []
+    connect = database._connect
+    monkeypatch.setattr(database, "_connect", lambda: opened.append(1) or connect())
+
+    def add():
+        with database.write() as conn:
+            conn.execute("INSERT INTO shelf (id, name) VALUES (2, 'second')")
+
+    second = threading.Thread(target=add)
+    with database.write():
+        second.start()
+        second.join(timeout=0.2)
+        assert (second.is_alive(), len(opened)) == (True, 1)
+    second.join()
+
+    assert _names(database) == ["first", "second"]
+
+
+@pytest.mark.sqlite_only
 def test_sqlite_connections_wait_for_a_busy_writer(db_path):
     database = SqliteDatabase(db_path)
     for open_connection in (database.read, database.write):
