@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import tempfile
+from contextlib import closing
 
 import pytest
 
@@ -631,3 +632,31 @@ def test_delivery_states_of_earlier_releases_are_brought_up_to_date(db_path):
         "queued",
         "2026-01-02 00:00:00",
     )
+
+
+def test_an_upgrade_that_fails_half_way_leaves_the_file_as_it_was(db_path):
+    from shelfmark.core.user_db import UserDB
+
+    def content():
+        with closing(sqlite3.connect(db_path)) as conn:
+            return list(conn.iterdump())
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.executescript(_OLDEST_SCHEMA)
+        # Columns are added to users before this repair of the requests, and to history after it.
+        conn.executescript("""
+            ALTER TABLE download_requests ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'done';
+            CREATE TRIGGER refuse BEFORE UPDATE ON download_requests
+                BEGIN SELECT RAISE(ABORT, 'refused'); END;
+        """)
+    before = content()
+
+    with pytest.raises(Exception, match="refused"):
+        UserDB(db_path).initialize()
+    assert content() == before
+
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("DROP TRIGGER refuse")
+    db = UserDB(db_path)
+    db.initialize()
+    assert db.get_request(5)["delivery_state"] == "none"
