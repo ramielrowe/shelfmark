@@ -97,7 +97,11 @@ def new_session_nonce() -> str:
 
 
 def open_user_db(database: Database | str | None = None) -> UserDB:
-    """Return a ``UserDB`` ready for use, on this install's database unless given another."""
+    """Return a ``UserDB`` ready for use, on this install's database unless given another.
+
+    This prepares the tables, which waits for any writer. A lookup in the running app can use
+    ``UserDB(app_database())`` instead, because start-up has done so.
+    """
     user_db = UserDB(app_database() if database is None else database)
     user_db.initialize()
     return user_db
