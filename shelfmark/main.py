@@ -82,7 +82,7 @@ from shelfmark.core.socket_handlers import register_socket_handlers
 from shelfmark.core.socketio_origins import build_cors_allowed_origins
 from shelfmark.core.stats_routes import register_stats_routes
 from shelfmark.core.system_routes import DebugHooks, register_system_routes
-from shelfmark.core.user_db import UserDB
+from shelfmark.core.user_db import UserDB, open_user_db
 from shelfmark.core.utils import normalize_base_path
 from shelfmark.core.viewer_redaction import (
     configure_public_id_key,
@@ -185,13 +185,11 @@ migrate_audiobook_format_settings()
 
 # Initialize user database and register multi-user routes
 # If CONFIG_DIR doesn't exist or is read-only, multi-user features will be disabled
-_user_db_path = str(Path(os.environ.get("CONFIG_DIR", "/config")) / "users.db")
 user_db: UserDB | None = None
 download_history_service: DownloadHistoryService | None = None
 activity_view_state_service: ActivityViewStateService | None = None
 try:
-    user_db = UserDB(_user_db_path)
-    user_db.initialize()
+    user_db = open_user_db()
     download_history_service = DownloadHistoryService(user_db.database)
     activity_view_state_service = ActivityViewStateService(user_db.database)
     import_module("shelfmark.config.users_settings")
