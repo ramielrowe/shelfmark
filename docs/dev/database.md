@@ -23,7 +23,7 @@ with self._db.write() as conn:
 
 - `read()` cannot write.
 - `write()` is one transaction. It is saved when the block ends and undone if it raises. Only one runs at a time, across processes too.
-- Calls inside a `write()` join it. When a check decides whether to write, put both in one `write()`, or in `user_db.transaction()`. Otherwise two requests at once can both pass the check.
+- Calls inside a `write()` join it, if they are on the same thread and use the same `Database` object. The torrent ledger is a database of its own on SQLite, so its calls never join. When a check decides whether to write, put both in one `write()`, or in `user_db.transaction()`. Otherwise two requests at once can both pass the check.
 - Do nothing slow inside a `write()`, such as a network call. Every other writer waits for it.
 - Catch `DatabaseError` or one of its subclasses, never an error from `sqlite3` or `psycopg`.
 
@@ -34,12 +34,16 @@ with self._db.write() as conn:
 - Use `ON CONFLICT` and not `INSERT OR REPLACE`.
 - Name every selected column in `GROUP BY` or aggregate it.
 - Compare like with like. Postgres does not turn text into numbers.
+- If you sort by a text column, give it `COLLATE "C"` on Postgres, as the timestamps have. SQLite sorts by character code, and Postgres by the language of the database.
 - Timestamps are text in UTC, and JSON is text. Work out times in Python and pass them as values.
-- Do not store a NUL character in text. Postgres refuses it.
+- Postgres text cannot hold a NUL character, so `postgres.py` leaves it out.
 
 ## Changing the tables
 
 Add a `Migration` with the next number to `MIGRATIONS`. It runs once, in the same transaction that records it. Never edit one that has been released, and leave the version 1 tables as they are.
+
+- Do not rebuild a table by creating a new one, copying and dropping the old one. On SQLite the drop deletes the rows that refer to it. This needs support in `migrations.py` first.
+- An older release refuses a database with a newer version number, so after a migration there is no way back except a backup.
 
 SQLite and Postgres name some column types differently. If a migration needs that, pick the type inside its `apply` function. `BIGINT`, `TEXT` and `DOUBLE PRECISION` work on both.
 
