@@ -3,10 +3,11 @@
 Storage classes such as ``UserDB`` are written against ``Database`` and never open a connection
 themselves. ``read()`` is for queries. ``write()`` is one transaction that is saved when the
 block ends and undone if it raises, and only one runs at a time, so a check made inside the
-block still holds when the block writes.
+block still holds when the block writes. It should do nothing slow, because every other writer
+waits for it.
 
-Neither may be entered inside a ``write()`` of the same database: pass the connection on
-instead.
+A ``write()`` may not be entered inside another one: it would wait for itself. Pass the
+connection on instead.
 
 Not for databases Shelfmark only reads from, such as a Calibre library.
 """
@@ -96,7 +97,8 @@ class SqliteDatabase:
     def __init__(self, path: str) -> None:
         """Use the file at ``path``, which is created when it is first opened."""
         self.path = path
-        # Threads queue here rather than in SQLite, whose own wait polls with a growing delay.
+        # Threads that share this object queue here rather than in SQLite, whose own wait polls
+        # with a growing delay and holds up every greenlet of the process.
         self._write_lock = threading.Lock()
 
     def _connect(self) -> sqlite3.Connection:
@@ -139,7 +141,7 @@ def open_database(path: str) -> Database:
 
 
 def run_script(conn: Connection, script: str) -> None:
-    """Run several statements, each ending in ``;`` at the end of a line, in one transaction."""
+    """Run several statements, each ending in ``;`` at the end of a line."""
     for statement in script.split(";\n"):
         if statement.strip():
             conn.execute(statement)
