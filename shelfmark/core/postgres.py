@@ -66,7 +66,12 @@ class _Row(tuple[Any, ...]):
         return self.names
 
     def __getitem__(self, key: Any) -> Any:
-        return super().__getitem__(self.names.index(key) if isinstance(key, str) else key)
+        if isinstance(key, str):
+            if key not in self.names:
+                msg = f"No column is named {key!r}"
+                raise IndexError(msg)
+            key = self.names.index(key)
+        return super().__getitem__(key)
 
 
 @lru_cache(maxsize=256)
@@ -83,6 +88,20 @@ def _with_postgres_marks(sql: str) -> str:
     return sql.replace("%", "%%").replace("?", "%s")
 
 
+def _values(parameters: Sequence[Any]) -> list[Any]:
+    """Leave out NUL characters, which Postgres text cannot hold.
+
+    SQLite stores them. A title from a broken feed should not make its download unrecordable.
+    """
+    return [value.replace("\0", "") if isinstance(value, str) else value for value in parameters]
+
+
+def _configure(conn: psycopg.Connection[_Row]) -> None:
+    # Whatever the server's default is. At a stricter level a writer would still see the rows
+    # from before it waited for its turn.
+    conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+
+
 class _Connection:
     """Passes the app's SQL on to Postgres."""
 
@@ -90,11 +109,11 @@ class _Connection:
         self._conn = conn
 
     def execute(self, sql: str, parameters: Sequence[Any] = (), /) -> Cursor:
-        return self._conn.execute(_with_postgres_marks(sql).encode(), tuple(parameters))
+        return self._conn.execute(_with_postgres_marks(sql).encode(), _values(parameters))
 
     def executemany(self, sql: str, parameters: Iterable[Sequence[Any]], /) -> Cursor:
         cursor = self._conn.cursor()
-        cursor.executemany(_with_postgres_marks(sql).encode(), parameters)
+        cursor.executemany(_with_postgres_marks(sql).encode(), map(_values, parameters))
         return cursor
 
 
@@ -150,6 +169,7 @@ class PostgresDatabase(TransactionalDatabase):
             max_size=_MAX_CONNECTIONS,
             timeout=_CONNECTION_TIMEOUT_SECONDS,
             open=False,
+            configure=_configure,
             # Tried before each use, so that a restart of Postgres does not fail the first
             # requests after it.
             check=ConnectionPool.check_connection,
@@ -203,10 +223,21 @@ class PostgresDatabase(TransactionalDatabase):
             yield _Connection(conn)
 
     def prepare(self) -> None:
-        """Wait for Postgres to accept connections, the first time. It needs no other set-up."""
+        """Wait for Postgres to accept connections, the first time. It has to hold UTF-8."""
         if not self._ready:
             self._wait_until_ready()
+            self._refuse_other_encodings()
             self._ready = True
+
+    def _refuse_other_encodings(self) -> None:
+        with _postgres_errors(), self._connection() as conn:
+            encoding = conn.info.parameter_status("server_encoding")
+        if encoding != "UTF8":
+            msg = (
+                f"The Postgres database has the encoding {encoding}, but Shelfmark needs UTF8. "
+                "Create it with: CREATE DATABASE ... ENCODING 'UTF8' TEMPLATE template0"
+            )
+            raise DatabaseError(msg)
 
     def close(self) -> None:
         """Close every connection. The database cannot be used afterwards."""
