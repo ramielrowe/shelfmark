@@ -10,6 +10,7 @@ import pytest
 from flask import Response, g, session
 
 from shelfmark.core import api_key
+from shelfmark.core.database import DatabaseUnavailableError
 
 
 @pytest.fixture(scope="module")
@@ -69,6 +70,22 @@ class TestHookOrder:
         assert names.index("set_security_headers") < names.index(
             "strip_cookie_for_api_key_requests"
         )
+
+
+class TestDatabaseOutage:
+    @pytest.mark.parametrize(("path", "blocked"), [("/api/health", False), ("/api/config", True)])
+    def test_only_health_answers_a_signed_in_browser(self, main_module, path, blocked):
+        with (
+            patch.object(main_module, "get_auth_mode", return_value="builtin"),
+            patch.object(
+                main_module.user_db, "get_user", side_effect=DatabaseUnavailableError("down")
+            ),
+            main_module.app.test_request_context(path),
+        ):
+            session.update({"user_id": "reader", "db_user_id": 1, "is_admin": False})
+            result = _hook(main_module.app, "before", "session_revalidation_middleware")()
+            assert (result is not None) is blocked
+            assert session["user_id"] == "reader"
 
 
 class TestProxyGroups:
