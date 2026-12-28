@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from shelfmark.core import migrations
-from shelfmark.core.database import DatabaseError
+from shelfmark.core.database import DatabaseError, DatabaseUnavailableError
 from shelfmark.core.migrations import Migration, migrate
 from shelfmark.core.user_db import UserDB
 from tests.core import db_rows
@@ -87,6 +87,37 @@ def test_a_migration_that_fails_leaves_the_database_as_it_was(user_db, monkeypat
 
     assert _versions(user_db) == [1]
     assert user_db.get_user(user_id=alice["id"]) == alice
+
+
+def test_a_migration_with_bad_sql_does_not_pass_for_an_unavailable_database(user_db, monkeypatch):
+    """Start-up goes on without accounts when the database is unavailable. It must not here."""
+    user_db.initialize()
+
+    def bad(conn):
+        conn.execute("ALTER TABLE users DROP COLUMN no_such_column")
+
+    monkeypatch.setattr(migrations, "MIGRATIONS", (Migration(2, "bad", bad),))
+
+    with pytest.raises(DatabaseError, match="version 2 failed") as raised:
+        user_db.initialize()
+
+    assert not isinstance(raised.value, DatabaseUnavailableError)
+    assert _versions(user_db) == [1]
+
+
+def test_version_1_does_not_bring_back_what_a_migration_removed(user_db, monkeypatch):
+    def drop(conn):
+        conn.execute("ALTER TABLE users DROP COLUMN avatar_url")
+
+    user_db.initialize()
+    monkeypatch.setattr(migrations, "MIGRATIONS", (Migration(2, "no avatars", drop),))
+
+    user_db.initialize()
+    user_db.initialize()
+
+    db_rows.execute(user_db.database, "INSERT INTO users (username) VALUES ('alice')")
+    [alice] = db_rows.fetch_all(user_db.database, "SELECT * FROM users")
+    assert "avatar_url" not in alice
 
 
 def test_a_database_from_a_newer_version_is_refused(user_db):
