@@ -512,3 +512,122 @@ class TestUserDBInitialization:
         assert legacy_activity_rows == 1
         assert legacy_dismissal_rows == 1
         conn.close()
+
+
+# The first tables that had users, requests and history, before any column was added to them.
+_OLDEST_SCHEMA = """
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, email TEXT,
+    display_name TEXT, password_hash TEXT, oidc_subject TEXT UNIQUE,
+    role TEXT NOT NULL DEFAULT 'user', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE download_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending', source_hint TEXT, content_type TEXT NOT NULL,
+    request_level TEXT NOT NULL, policy_mode TEXT NOT NULL, book_data TEXT NOT NULL,
+    release_data TEXT, note TEXT, admin_note TEXT, reviewed_by INTEGER REFERENCES users(id),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, reviewed_at TIMESTAMP
+);
+CREATE TABLE download_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT UNIQUE NOT NULL,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, username TEXT, request_id INTEGER,
+    source TEXT NOT NULL, source_display_name TEXT, title TEXT NOT NULL, author TEXT,
+    format TEXT, size TEXT, preview TEXT, content_type TEXT,
+    origin TEXT NOT NULL DEFAULT 'direct', final_status TEXT NOT NULL, status_message TEXT,
+    download_path TEXT, terminal_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO users (id, username, oidc_subject) VALUES (1, 'local', NULL), (2, 'external', 'sub');
+INSERT INTO download_requests
+    (id, user_id, content_type, request_level, policy_mode, book_data)
+    VALUES (5, 1, 'ebook', 'book', 'request_book', '{"title": "Old"}');
+INSERT INTO download_history (id, task_id, source, title, final_status)
+    VALUES (9, 'old-task', 'prowlarr', 'Old', 'complete');
+"""
+
+
+def _columns(path):
+    conn = sqlite3.connect(path)
+    try:
+        tables = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        return {
+            # Name, type, NOT NULL, default and primary key; upgraded files differ in the order.
+            name: {tuple(row[1:]) for row in conn.execute(f"PRAGMA table_info({name})")}
+            for (name,) in tables
+        }
+    finally:
+        conn.close()
+
+
+class TestUpgradeFromTheOldestFile:
+    @pytest.fixture
+    def upgraded(self, db_path):
+        from shelfmark.core.user_db import UserDB
+
+        conn = sqlite3.connect(db_path)
+        conn.executescript(_OLDEST_SCHEMA)
+        conn.close()
+        db = UserDB(db_path)
+        db.initialize()
+        return db
+
+    def test_it_ends_with_the_columns_of_a_new_file(self, upgraded, db_path, tmp_path):
+        from shelfmark.core.user_db import UserDB
+
+        new_path = str(tmp_path / "new.db")
+        UserDB(new_path).initialize()
+
+        old, new = _columns(db_path), _columns(new_path)
+        # SQLite cannot add a column that defaults to the time. Every insert gives this one.
+        old["download_history"].remove(("queued_at", "TIMESTAMP", 0, None, 0))
+        new["download_history"].remove(("queued_at", "TIMESTAMP", 0, "CURRENT_TIMESTAMP", 0))
+        assert old == new
+
+    def test_its_rows_are_kept_and_filled_in(self, upgraded, db_path):
+        from shelfmark.core.download_history_service import DownloadHistoryService
+
+        local, external = upgraded.list_users()
+        assert (local["id"], local["auth_source"]) == (1, "builtin")
+        assert (external["id"], external["auth_source"]) == (2, "oidc")
+        assert local["session_nonce"]
+        assert local["session_nonce"] != external["session_nonce"]
+        request = upgraded.get_request(5)
+        assert (request["book_data"], request["delivery_state"]) == ({"title": "Old"}, "none")
+        history = DownloadHistoryService(db_path).get_by_task_id("old-task")
+        assert history["queued_at"]
+
+    def test_starting_again_changes_nothing(self, upgraded):
+        before = (upgraded.list_users(), upgraded.list_requests())
+
+        upgraded.initialize()
+
+        assert (upgraded.list_users(), upgraded.list_requests()) == before
+
+
+def test_delivery_states_of_earlier_releases_are_brought_up_to_date(db_path):
+    """Files from between the first tables and now have the columns, with older values."""
+    from shelfmark.core.user_db import UserDB
+
+    conn = sqlite3.connect(db_path)
+    conn.executescript(_OLDEST_SCHEMA)
+    conn.executescript("""
+        ALTER TABLE download_requests ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'none';
+        ALTER TABLE download_requests ADD COLUMN delivery_updated_at TIMESTAMP;
+        UPDATE download_requests SET delivery_state = 'done', reviewed_at = '2026-01-01 00:00:00';
+        INSERT INTO download_requests (id, user_id, content_type, request_level, policy_mode,
+                                       book_data, delivery_state, created_at)
+            VALUES (6, 1, 'ebook', 'book', 'request_book', '{}', 'queued', '2026-01-02 00:00:00');
+    """)
+    conn.close()
+
+    db = UserDB(db_path)
+    db.initialize()
+
+    old, queued = db.get_request(5), db.get_request(6)
+    assert old["delivery_state"] == "none"
+    assert (queued["delivery_state"], queued["delivery_updated_at"]) == (
+        "queued",
+        "2026-01-02 00:00:00",
+    )
