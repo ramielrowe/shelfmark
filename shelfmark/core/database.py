@@ -62,11 +62,6 @@ class Cursor(Protocol):
         """How many rows the statement changed."""
         ...
 
-    @property
-    def lastrowid(self) -> int | None:
-        """The id SQLite gave the last row inserted."""
-        ...
-
     def fetchone(self) -> Any:
         """Return the next ``Row``, or None when there is none."""
         ...

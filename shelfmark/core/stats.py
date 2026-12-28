@@ -17,7 +17,7 @@ _FORMATS = ("ebook", "audiobook")
 
 
 def _since(now: datetime, days: int) -> str:
-    return (now - timedelta(days=days)).isoformat()
+    return (now - timedelta(days=days)).isoformat(timespec="seconds")
 
 
 def _added(conn: Connection, now: datetime) -> dict[str, int]:
@@ -27,7 +27,7 @@ def _added(conn: Connection, now: datetime) -> dict[str, int]:
             """
             SELECT LOWER(COALESCE(content_type, '')) AS kind, COUNT(*) AS n
             FROM download_history
-            WHERE final_status = 'complete' AND datetime(terminal_at) >= datetime(?)
+            WHERE final_status = 'complete' AND terminal_at >= ?
             GROUP BY kind
             """,
             (_since(now, days),),
@@ -88,7 +88,7 @@ def collect(database: Database, *, now: datetime | None = None) -> dict[str, Any
                     conn,
                     """
                     SELECT COUNT(*) FROM download_history
-                    WHERE final_status = 'error' AND datetime(terminal_at) >= datetime(?)
+                    WHERE final_status = 'error' AND terminal_at >= ?
                       AND COALESCE(status_message, '') != ?
                     """,
                     (week, _INTERRUPTED_MESSAGE),
@@ -97,7 +97,7 @@ def collect(database: Database, *, now: datetime | None = None) -> dict[str, Any
                     conn,
                     """
                     SELECT COUNT(*) FROM download_history
-                    WHERE final_status = 'error' AND datetime(terminal_at) >= datetime(?)
+                    WHERE final_status = 'error' AND terminal_at >= ?
                       AND status_message = ?
                     """,
                     (week, _INTERRUPTED_MESSAGE),

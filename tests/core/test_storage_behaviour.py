@@ -240,6 +240,8 @@ class TestRequestLifecycle:
         assert page(limit=2) == newest_first[:2]
         assert page(limit=2, offset=2) == newest_first[2:4]
         assert page(offset=3) == newest_first[3:]
+        assert page(limit=0) == []
+        assert page(limit=-1, offset=-1) == newest_first
 
 
 class TestUsers:
