@@ -18,7 +18,7 @@ from shelfmark.core.request_helpers import (
 from shelfmark.core.utils import transform_cover_url
 
 if TYPE_CHECKING:
-    from shelfmark.core.database import Row
+    from shelfmark.core.database import Database, Row
 
 logger = setup_logger(__name__)
 
@@ -98,9 +98,9 @@ def _normalize_limit(value: object, *, default: int, minimum: int, maximum: int)
 class DownloadHistoryService:
     """Service for persisted canonical download activity rows."""
 
-    def __init__(self, db_path: str) -> None:
-        """Initialize the service with the SQLite history database path."""
-        self._db = open_database(db_path)
+    def __init__(self, database: Database | str) -> None:
+        """Keep download history in ``database``, or in the one at that path."""
+        self._db = open_database(database)
 
     @classmethod
     def _normalize_row_dict(cls, row: dict[str, Any] | None) -> dict[str, Any] | None:

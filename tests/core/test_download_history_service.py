@@ -192,7 +192,7 @@ class TestQueries:
 
     @pytest.fixture
     def history(self, user_db):
-        return DownloadHistoryService(user_db.db_path)
+        return DownloadHistoryService(user_db.database)
 
     @staticmethod
     def _request(user_db, user_id, book_data):

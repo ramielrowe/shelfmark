@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 import tempfile
 from datetime import UTC, datetime, timedelta
 
@@ -24,11 +23,11 @@ def env():
         db = UserDB(path)
         db.initialize()
         user = db.create_user(username="reader", role="user")
-        yield db, DownloadHistoryService(path), user, path
+        yield db, DownloadHistoryService(db.database), user, db.database
 
 
 def _history(env, task, content_type, status, *, age_days=0.0, message=None):
-    _db, history, user, path = env
+    _db, history, user, database = env
     history.record_download(
         task_id=task,
         user_id=user["id"],
@@ -49,7 +48,7 @@ def _history(env, task, content_type, status, *, age_days=0.0, message=None):
         history.finalize_download(task_id=task, final_status=status, status_message=message)
     stamp = (NOW - timedelta(days=age_days)).isoformat()
     db_rows.execute(
-        path, "UPDATE download_history SET terminal_at = ? WHERE task_id = ?", (stamp, task)
+        database, "UPDATE download_history SET terminal_at = ? WHERE task_id = ?", (stamp, task)
     )
 
 
@@ -173,18 +172,11 @@ def test_an_error_without_a_message_is_a_failure(env):
     assert stats.collect(env[3], now=NOW)["errors"]["failed_7d"] == 1
 
 
-@pytest.mark.sqlite_only
-def test_the_database_is_opened_read_only(env, monkeypatch):
-    opened = []
-    real = sqlite3.connect
+def test_it_only_reads(env):
+    class ReadOnly:
+        read = env[3].read
 
-    def spy(target, *args, **kwargs):
-        opened.append(str(target))
-        return real(target, *args, **kwargs)
+        def write(self):
+            raise AssertionError("the counters must not write")
 
-    monkeypatch.setattr(stats.sqlite3, "connect", spy)
-
-    stats.collect(env[3], now=NOW)
-
-    assert opened
-    assert all("mode=ro" in target for target in opened)
+    assert stats.collect(ReadOnly(), now=NOW)["added"]["total_7d"] == 0

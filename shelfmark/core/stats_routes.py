@@ -48,7 +48,7 @@ def register_stats_routes(
         if user_db is None:
             return jsonify({"error": "User database unavailable"}), 503
         try:
-            payload = stats.collect(user_db.db_path)
+            payload = stats.collect(user_db.database)
         except sqlite3.Error:
             logger.exception("stats: could not read the database")
             return jsonify({"error": "Internal Server Error"}), 500

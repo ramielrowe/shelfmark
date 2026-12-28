@@ -10,16 +10,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from shelfmark.core.database import open_database
+from shelfmark.core.database import Database, open_database
 
 
-def execute(db_path: str, sql: str, params: tuple[Any, ...] = ()) -> None:
+def execute(database: Database | str, sql: str, params: tuple[Any, ...] = ()) -> None:
     """Run one statement and commit it."""
-    with open_database(db_path).write() as conn:
+    with open_database(database).write() as conn:
         conn.execute(sql, params)
 
 
-def fetch_all(db_path: str, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+def fetch_all(
+    database: Database | str, sql: str, params: tuple[Any, ...] = ()
+) -> list[dict[str, Any]]:
     """Every row a query returns, as dicts."""
-    with open_database(db_path).read() as conn:
+    with open_database(database).read() as conn:
         return [dict(row) for row in conn.execute(sql, params).fetchall()]

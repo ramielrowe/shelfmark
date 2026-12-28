@@ -2794,7 +2794,7 @@ class TestRetryAfterCooldown:
             release_data={"source": "audiobookbay", "source_id": f"rel-{provider_id}"},
         )
         if history is not None:
-            service = DownloadHistoryService(user_db._db_path)
+            service = DownloadHistoryService(user_db.database)
             task_id = f"task-{provider_id}"
             service.record_download(
                 task_id=task_id,
@@ -2827,7 +2827,7 @@ class TestRetryAfterCooldown:
 
     def _reopen(self, user_db, **kwargs):
         kwargs.setdefault("cooldown_days", 7)
-        kwargs.setdefault("history", DownloadHistoryService(user_db._db_path))
+        kwargs.setdefault("history", DownloadHistoryService(user_db.database))
         return auto_download.reopen_stale_failures(user_db, now=self.NOW, **kwargs)
 
     @staticmethod
@@ -3100,7 +3100,7 @@ class TestRetryAfterCooldown:
         result = auto_download.retry_failed_downloads(
             user_db,
             queue_release=lambda *_a, **_k: (True, None),
-            history=DownloadHistoryService(user_db._db_path),
+            history=DownloadHistoryService(user_db.database),
         )
         return result, passes
 
@@ -3166,7 +3166,7 @@ class TestRetryAfterCooldown:
         auto_download.auto_download_pending(
             user_db,
             queue_release=lambda *_a, **_k: (True, None),
-            history=DownloadHistoryService(user_db._db_path),
+            history=DownloadHistoryService(user_db.database),
             only_request_ids=frozenset({b["id"]}),
         )
 
@@ -3285,13 +3285,13 @@ class TestRetryAfterCooldown:
         early = auto_download.reopen_stale_failures(
             user_db,
             cooldown_days=7,
-            history=DownloadHistoryService(user_db._db_path),
+            history=DownloadHistoryService(user_db.database),
             now=created + timedelta(days=6),
         )
         late = auto_download.reopen_stale_failures(
             user_db,
             cooldown_days=7,
-            history=DownloadHistoryService(user_db._db_path),
+            history=DownloadHistoryService(user_db.database),
             now=created + timedelta(days=8),
         )
 
@@ -3318,7 +3318,7 @@ class TestRetryAfterCooldown:
         auto_download.auto_download_pending(
             user_db,
             queue_release=lambda *_args, **_kwargs: (True, None),
-            history=DownloadHistoryService(user_db._db_path),
+            history=DownloadHistoryService(user_db.database),
         )
 
         assert seen == [row["id"]]
@@ -3340,7 +3340,7 @@ class TestRetryAfterCooldown:
         auto_download.auto_download_pending(
             user_db,
             queue_release=lambda *_args, **_kwargs: (True, None),
-            history=DownloadHistoryService(user_db._db_path),
+            history=DownloadHistoryService(user_db.database),
         )
 
     def test_a_release_that_failed_before_is_not_picked_again(self, user_db, monkeypatch):
@@ -3418,7 +3418,7 @@ class TestDeadSources:
     NOW = datetime(2026, 10, 16, 12, 0, tzinfo=UTC)
 
     def _history(self, user_db, *rows):
-        service = DownloadHistoryService(user_db._db_path)
+        service = DownloadHistoryService(user_db.database)
         for n, (peer, status, message) in enumerate(rows):
             task_id = f"slskd:{n}"
             service.record_download(
@@ -3442,7 +3442,7 @@ class TestDeadSources:
 
     def _peers(self, user_db):
         return auto_download.recent_failed_peers(
-            DownloadHistoryService(user_db._db_path), now=datetime.now(UTC)
+            DownloadHistoryService(user_db.database), now=datetime.now(UTC)
         )
 
     def test_a_peer_that_only_failed_is_dead(self, user_db):
@@ -3480,7 +3480,7 @@ class TestDeadSources:
 
         later = datetime.now(UTC) + timedelta(days=auto_download.DEAD_PEER_DAYS + 1)
         assert (
-            auto_download.recent_failed_peers(DownloadHistoryService(user_db._db_path), now=later)
+            auto_download.recent_failed_peers(DownloadHistoryService(user_db.database), now=later)
             == frozenset()
         )
 
@@ -3565,7 +3565,7 @@ class TestSharedDeadReleases:
     """A torrent that stalled for one request is not offered again to another."""
 
     def _history(self, user_db, task_id, status, message, *, source="audiobookbay"):
-        service = DownloadHistoryService(user_db._db_path)
+        service = DownloadHistoryService(user_db.database)
         service.record_download(
             task_id=task_id,
             user_id=None,
@@ -3586,7 +3586,7 @@ class TestSharedDeadReleases:
         service.finalize_download(task_id=task_id, final_status=status, status_message=message)
 
     def _dead(self, user_db):
-        return auto_download.recent_dead_releases(DownloadHistoryService(user_db._db_path))
+        return auto_download.recent_dead_releases(DownloadHistoryService(user_db.database))
 
     def test_a_stalled_release_is_dead(self, user_db):
         self._history(user_db, "abc", "cancelled", "Download stalled (no activity for 300s)")
@@ -3621,7 +3621,7 @@ class TestSharedDeadReleases:
 
         later = datetime.now(UTC) + timedelta(days=auto_download.failed_release_retry_days() + 1)
         assert (
-            auto_download.recent_dead_releases(DownloadHistoryService(user_db._db_path), now=later)
+            auto_download.recent_dead_releases(DownloadHistoryService(user_db.database), now=later)
             == frozenset()
         )
 
@@ -3662,7 +3662,7 @@ class TestFailedReleaseIsTriedAgain:
     """A failed release is kept out for a number of days, then given another chance."""
 
     def _history(self, user_db, task_id, status, message, *, source="audiobookbay"):
-        service = DownloadHistoryService(user_db._db_path)
+        service = DownloadHistoryService(user_db.database)
         service.record_download(
             task_id=task_id,
             user_id=None,
@@ -3684,7 +3684,7 @@ class TestFailedReleaseIsTriedAgain:
 
     def _recent(self, user_db, **kwargs):
         return auto_download.recent_failed_releases(
-            DownloadHistoryService(user_db._db_path), **kwargs
+            DownloadHistoryService(user_db.database), **kwargs
         )
 
     def test_a_recent_failure_counts(self, user_db):
@@ -3786,7 +3786,7 @@ class TestSettleDeliveryStatesFromHistory:
         return row["id"]
 
     def _record(self, user_db, request_id, status, message, *, ended):
-        service = DownloadHistoryService(user_db._db_path)
+        service = DownloadHistoryService(user_db.database)
         service.record_download(
             task_id=f"t{request_id}{status}",
             user_id=None,
@@ -3808,7 +3808,7 @@ class TestSettleDeliveryStatesFromHistory:
             task_id=f"t{request_id}{status}", final_status=status, status_message=message
         )
         db_rows.execute(
-            user_db._db_path,
+            user_db.database,
             "UPDATE download_history SET terminal_at = ? WHERE task_id = ?",
             (ended, f"t{request_id}{status}"),
         )
@@ -3830,7 +3830,7 @@ class TestSettleDeliveryStatesFromHistory:
 
         assert (
             auto_download.settle_delivery_states_from_history(
-                user_db, history=DownloadHistoryService(user_db._db_path)
+                user_db, history=DownloadHistoryService(user_db.database)
             )
             == 1
         )
@@ -3846,7 +3846,7 @@ class TestSettleDeliveryStatesFromHistory:
 
         assert (
             auto_download.settle_delivery_states_from_history(
-                user_db, history=DownloadHistoryService(user_db._db_path)
+                user_db, history=DownloadHistoryService(user_db.database)
             )
             == 0
         )
@@ -3856,7 +3856,7 @@ class TestSettleDeliveryStatesFromHistory:
         rid = self._fulfilled(
             user_db, state="downloading", delivery_updated_at="2026-10-16T20:56:38+00:00"
         )
-        DownloadHistoryService(user_db._db_path).record_download(
+        DownloadHistoryService(user_db.database).record_download(
             task_id="live",
             user_id=None,
             username=None,
@@ -3876,7 +3876,7 @@ class TestSettleDeliveryStatesFromHistory:
 
         assert (
             auto_download.settle_delivery_states_from_history(
-                user_db, history=DownloadHistoryService(user_db._db_path)
+                user_db, history=DownloadHistoryService(user_db.database)
             )
             == 0
         )
@@ -3889,7 +3889,7 @@ class TestSettleDeliveryStatesFromHistory:
 
         assert (
             auto_download.settle_delivery_states_from_history(
-                user_db, history=DownloadHistoryService(user_db._db_path)
+                user_db, history=DownloadHistoryService(user_db.database)
             )
             == 0
         )
@@ -3914,7 +3914,7 @@ class TestSettleDeliveryStatesFromHistory:
         reopened = auto_download.reopen_stale_failures(
             user_db,
             cooldown_days=0,
-            history=DownloadHistoryService(user_db._db_path),
+            history=DownloadHistoryService(user_db.database),
             provider_filter=None,
             failure_cooldown=timedelta(minutes=20),
         )
@@ -3947,14 +3947,14 @@ class TestHistoryOrder:
             ("error", "2026-10-12T03:36:39+00:00"),
         ):
             db_rows.execute(
-                user_db._db_path,
+                user_db.database,
                 "UPDATE download_history SET queued_at = ? WHERE final_status = ?",
                 (queued_at, status),
             )
 
         assert (
             auto_download.settle_delivery_states_from_history(
-                user_db, history=DownloadHistoryService(user_db._db_path)
+                user_db, history=DownloadHistoryService(user_db.database)
             )
             == 1
         )
@@ -4453,7 +4453,7 @@ class TestOwnerPolicyGate:
             auto_download.reopen_stale_failures(
                 user_db,
                 cooldown_days=7,
-                history=DownloadHistoryService(user_db._db_path),
+                history=DownloadHistoryService(user_db.database),
                 now=TestRetryAfterCooldown.NOW,
             )
             == reopened

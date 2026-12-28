@@ -192,8 +192,8 @@ activity_view_state_service: ActivityViewStateService | None = None
 try:
     user_db = UserDB(_user_db_path)
     user_db.initialize()
-    download_history_service = DownloadHistoryService(_user_db_path)
-    activity_view_state_service = ActivityViewStateService(_user_db_path)
+    download_history_service = DownloadHistoryService(user_db.database)
+    activity_view_state_service = ActivityViewStateService(user_db.database)
     import_module("shelfmark.config.users_settings")
     from shelfmark.core.admin_routes import register_admin_routes
     from shelfmark.core.oidc_routes import register_oidc_routes

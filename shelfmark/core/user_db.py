@@ -11,7 +11,7 @@ from typing import Any, ClassVar
 
 from shelfmark.core.activity_view_state_service import user_viewer_scope
 from shelfmark.core.auth_modes import AUTH_SOURCE_BUILTIN, AUTH_SOURCE_SET
-from shelfmark.core.database import Connection, Row, open_database, run_script
+from shelfmark.core.database import Connection, Database, Row, open_database, run_script
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.models import QueueStatus
 from shelfmark.core.request_validation import (
@@ -250,22 +250,21 @@ def sync_builtin_admin_user(
 
 
 class UserDB:
-    """Thread-safe SQLite user database."""
+    """Users, their settings and their requests. Safe to use from several threads."""
 
     _VALID_AUTH_SOURCES: ClassVar[frozenset[str]] = frozenset(AUTH_SOURCE_SET)
 
-    def __init__(self, db_path: str) -> None:
-        """Initialize the user database wrapper for the given SQLite path."""
-        self._db_path = db_path
-        self._db = open_database(db_path)
+    def __init__(self, database: Database | str) -> None:
+        """Keep users and requests in ``database``, or in the one at that path."""
+        self._db = open_database(database)
         self._user_cache: dict[tuple[str, object], tuple[float, dict[str, Any] | None]] = {}
         self._user_cache_lock = threading.Lock()
         self._user_cache_generation = 0
 
     @property
-    def db_path(self) -> str:
-        """Filesystem path of the SQLite database."""
-        return self._db_path
+    def database(self) -> Database:
+        """The database this keeps its rows in, for the services that share it."""
+        return self._db
 
     def initialize(self) -> None:
         """Create database and tables if they don't exist."""

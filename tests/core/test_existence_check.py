@@ -367,7 +367,7 @@ class TestAfterRequest:
 
         # What the admin reopen does to the row: back to pending, review undone.
         db_rows.execute(
-            user_db.db_path,
+            user_db.database,
             "UPDATE download_requests SET status = 'pending', reviewed_by = NULL, "
             "reviewed_at = NULL WHERE id = ?",
             (int(request["id"]),),
