@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from contextlib import suppress
 from functools import wraps
 from typing import TYPE_CHECKING, Any
@@ -11,6 +10,7 @@ from flask import jsonify, request, session
 
 from shelfmark.core.api_errors import error_response
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import get_session_db_user_id
 
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 _IMPORT_OPERATIONAL_ERRORS = (ImportError, *_OPERATIONAL_ERRORS)
 
 # The setting that holds a user's own account token for a provider that has accounts.
@@ -77,7 +77,7 @@ def _handle_target_errors(
                 return error_response(str(e), 400)
             except RuntimeError as e:
                 return error_response(str(e), 502)
-            except (OSError, TypeError, sqlite3.Error) as e:
+            except (OSError, TypeError, DatabaseError) as e:
                 logger.error_trace(f"{fallback_message}: {e}")
                 return jsonify({"error": fallback_message}), 500
 
@@ -519,7 +519,7 @@ def register_metadata_routes(
             return error_response(str(e), 400)
         except RuntimeError as e:
             return error_response(str(e), 503)
-        except (OSError, TypeError, sqlite3.Error) as e:
+        except (OSError, TypeError, DatabaseError) as e:
             logger.error_trace(f"Metadata book error: {e}")
             return jsonify({"error": "Could not load the book"}), 500
 

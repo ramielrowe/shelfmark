@@ -31,6 +31,21 @@ if TYPE_CHECKING:
 BUSY_TIMEOUT_SECONDS = 30
 
 
+class DatabaseError(Exception):
+    """The database refused a statement or could not be used. ``read`` and ``write`` raise it."""
+
+
+class DatabaseUnavailableError(DatabaseError):
+    """The database could not be opened, was busy for too long, or failed to answer.
+
+    On SQLite also a missing table or column, which SQLite does not tell apart from these.
+    """
+
+
+class ConstraintError(DatabaseError):
+    """A write broke a rule of the tables, such as a value that must be unique."""
+
+
 class Row(Protocol):
     """One result row: its columns by name or position, and ``dict(row)``."""
 
@@ -93,6 +108,19 @@ class Database(Protocol):
         ...
 
 
+@contextmanager
+def _sqlite_errors() -> Iterator[None]:
+    """Raise SQLite's errors as this module's, so that callers need not know the database."""
+    try:
+        yield
+    except sqlite3.IntegrityError as exc:
+        raise ConstraintError(str(exc)) from exc
+    except sqlite3.OperationalError as exc:
+        raise DatabaseUnavailableError(str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise DatabaseError(str(exc)) from exc
+
+
 class SqliteDatabase:
     """The app's data in a SQLite file."""
 
@@ -113,14 +141,14 @@ class SqliteDatabase:
     @contextmanager
     def read(self) -> Iterator[Connection]:
         """Open a connection for queries. It cannot write."""
-        with closing(self._connect()) as conn:
+        with _sqlite_errors(), closing(self._connect()) as conn:
             conn.execute("PRAGMA query_only = ON")
             yield conn
 
     @contextmanager
     def write(self) -> Iterator[Connection]:
         """Open a transaction: saved when the block ends, undone if it raises."""
-        with self._write_lock, closing(self._connect()) as conn:
+        with _sqlite_errors(), self._write_lock, closing(self._connect()) as conn:
             # IMMEDIATE takes SQLite's write lock before the block reads anything, so that
             # another process cannot change what the block has checked.
             conn.execute("BEGIN IMMEDIATE")
@@ -133,7 +161,7 @@ class SqliteDatabase:
 
     def prepare(self) -> None:
         """Switch the file to WAL, so that readers and the writer do not block each other."""
-        with self._write_lock, closing(self._connect()) as conn:
+        with _sqlite_errors(), self._write_lock, closing(self._connect()) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
 
 

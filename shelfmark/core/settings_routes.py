@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import sqlite3
 from importlib import import_module
 from typing import TYPE_CHECKING
 
 from flask import jsonify, request
 
 from shelfmark.core.api_errors import exception_response
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 
 if TYPE_CHECKING:
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_SETTINGS_ERRORS = (ImportError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_SETTINGS_ERRORS = (ImportError, OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 
 
 def register_settings_routes(

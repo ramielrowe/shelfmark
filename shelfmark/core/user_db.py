@@ -2,7 +2,6 @@
 
 import json
 import secrets
-import sqlite3
 import threading
 import time
 from typing import Any, ClassVar
@@ -11,6 +10,7 @@ from shelfmark.core.activity_view_state_service import user_viewer_scope
 from shelfmark.core.auth_modes import AUTH_SOURCE_BUILTIN, AUTH_SOURCE_SET
 from shelfmark.core.database import (
     Connection,
+    ConstraintError,
     Database,
     Row,
     app_database,
@@ -424,7 +424,7 @@ class UserDB:
                 created_user = _require_loaded_user(
                     self._get_user_by_id(conn, int(cursor.lastrowid or 0))
                 )
-        except sqlite3.IntegrityError as e:
+        except ConstraintError as e:
             msg = f"User already exists: {e}"
             raise ValueError(msg) from e
         self._drop_user_cache()

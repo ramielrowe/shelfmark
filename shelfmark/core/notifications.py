@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -19,6 +18,7 @@ except ImportError:  # pragma: no cover - exercised in tests via monkeypatch
     apprise = None  # type: ignore[assignment]
 
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.notification_guard import host_is_public, restrict_to_public_addresses
 from shelfmark.core.request_helpers import is_plain_email_address, normalize_positive_int
@@ -382,7 +382,7 @@ def _get_route_user(user_id: int) -> dict[str, Any] | None:
         from shelfmark.core.user_db import UserDB
 
         return UserDB(app_database()).get_user(user_id=user_id)
-    except (ImportError, OSError, sqlite3.Error) as exc:
+    except (ImportError, OSError, DatabaseError) as exc:
         logger.warning("Failed to look up user_id=%s for notification routes: %s", user_id, exc)
         return None
 

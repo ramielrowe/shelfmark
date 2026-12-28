@@ -14,6 +14,7 @@ from flask import jsonify, request, session
 
 from shelfmark.core.config import config as app_config
 from shelfmark.core.cwa_user_sync import connect_cwa_db, upsert_cwa_user
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.session_auth import stamp_session_nonce
 
@@ -336,7 +337,8 @@ def register_auth_routes(
                     )
                     return jsonify({"success": True})
 
-                except operational_errors as e:
+                # Calibre-Web's own database is read directly, so SQLite's errors come as they are.
+                except (*operational_errors, sqlite3.Error) as e:
                     logger.error_trace(f"CWA database error during login: {e}")
                     return jsonify({"error": "Authentication system error"}), 500
 
@@ -410,7 +412,7 @@ def register_auth_routes(
                     db_user = user_db.get_user(user_id=session["db_user_id"])
                     if db_user:
                         display_name = db_user.get("display_name") or None
-                except (sqlite3.Error, TypeError, ValueError) as exc:
+                except (DatabaseError, TypeError, ValueError) as exc:
                     logger.debug("Could not load display name for session user: %s", exc)
 
             response_data = {

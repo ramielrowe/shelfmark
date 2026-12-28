@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from werkzeug.security import generate_password_hash
 
+from shelfmark.core.database import DatabaseUnavailableError
 from shelfmark.core.session_auth import SESSION_NONCE_KEY, revalidate_session
 from shelfmark.core.user_db import UserDB
 from tests.core.sessions import forge_session
@@ -241,7 +242,7 @@ class TestStaleCookies:
         client = _signed_in(main_module, user)
 
         with patch.object(
-            main_module.user_db, "get_user_cached", side_effect=sqlite3.OperationalError("locked")
+            main_module.user_db, "get_user_cached", side_effect=DatabaseUnavailableError("locked")
         ):
             resp = client.get("/api/status")
 

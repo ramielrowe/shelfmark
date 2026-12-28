@@ -1,6 +1,5 @@
 """Self-service user account routes."""
 
-import sqlite3
 from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any
@@ -22,6 +21,7 @@ from shelfmark.core.auth_modes import (
     normalize_auth_source,
 )
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.session_auth import SESSION_NONCE_KEY, stamp_session_nonce
 from shelfmark.core.user_settings_overrides import (
@@ -69,7 +69,7 @@ _VALID_SELF_SETTINGS_SECTIONS = (
     _SELF_SETTINGS_SECTION_NOTIFICATIONS,
 )
 _DEFAULT_VISIBLE_SELF_SETTINGS_SECTIONS = list(_VALID_SELF_SETTINGS_SECTIONS)
-_USER_PREFERENCES_FALLBACK_ERRORS = (ImportError, OSError, RuntimeError, TypeError, sqlite3.Error)
+_USER_PREFERENCES_FALLBACK_ERRORS = (ImportError, OSError, RuntimeError, TypeError, DatabaseError)
 _CONFIG_REFRESH_ERRORS = (ImportError, OSError, RuntimeError, TypeError, ValueError)
 
 

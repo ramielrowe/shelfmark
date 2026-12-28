@@ -8,10 +8,10 @@ its inner per-source search to :func:`search_source_releases`.
 
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.redaction import redact_secrets
 from shelfmark.core.search_plan import build_release_search_plan
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 logger = setup_logger(__name__)
 
 # Mirror of main._OPERATIONAL_ERRORS so a misbehaving source can't crash a caller.
-_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 
 
 def search_source_releases(

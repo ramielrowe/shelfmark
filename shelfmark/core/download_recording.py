@@ -4,9 +4,9 @@ terminal status, finalize the row, notify, push the activity update and reopen a
 
 from __future__ import annotations
 
-import sqlite3
 from typing import TYPE_CHECKING, Any
 
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.models import TERMINAL_QUEUE_STATUSES, QueueStatus
 from shelfmark.core.notifications import (
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 
 
 def _queue_status_to_final_activity_status(status: QueueStatus) -> str | None:

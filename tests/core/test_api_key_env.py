@@ -5,13 +5,13 @@ from __future__ import annotations
 import importlib
 import logging
 import os
-import sqlite3
 import tempfile
 from unittest.mock import patch
 
 import pytest
 
 from shelfmark.core import api_key
+from shelfmark.core.database import DatabaseUnavailableError
 
 
 def _hook(main_module, name):
@@ -226,7 +226,7 @@ class TestKeyedRequests:
         monkeypatch.setattr(
             user_db,
             "get_first_admin",
-            lambda: (_ for _ in ()).throw(sqlite3.OperationalError("boom")),
+            lambda: (_ for _ in ()).throw(DatabaseUnavailableError("boom")),
         )
         response = wired.app.test_client().get("/api/downloads/active", headers=_bearer("s3cret"))
         assert response.status_code == 500
@@ -237,7 +237,7 @@ class TestKeyedRequests:
         monkeypatch.setattr(
             user_db,
             "get_first_admin",
-            lambda: (_ for _ in ()).throw(sqlite3.OperationalError("boom")),
+            lambda: (_ for _ in ()).throw(DatabaseUnavailableError("boom")),
         )
         client = _cookie_client(wired.app, alice, permanent=True)
         response = client.get("/api/downloads/active", headers=_bearer("s3cret"))

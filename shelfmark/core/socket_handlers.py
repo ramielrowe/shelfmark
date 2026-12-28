@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import sqlite3
 from typing import TYPE_CHECKING
 
 from flask import request, session
 from flask_socketio import emit
 
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import get_session_db_user_id
 from shelfmark.core.viewer_redaction import redact_status
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error)
+_OPERATIONAL_ERRORS = (OSError, RuntimeError, TypeError, ValueError, DatabaseError)
 
 
 def _get_request_sid() -> str | None:

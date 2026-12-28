@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import math
 import re
-import sqlite3
 import statistics
 import time
 import unicodedata
@@ -27,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from shelfmark.core import search_deadline
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.hardcover_scheduler import cycle_expired, cycle_remaining
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.models import QueueStatus
@@ -686,7 +686,7 @@ def recent_failed_peers(
     since = ((now or datetime.now(UTC)) - timedelta(days=days)).isoformat(timespec="seconds")
     try:
         rows = history.list_queued_since(since, source="slskd")
-    except sqlite3.Error as exc:
+    except DatabaseError as exc:
         logger.debug("auto-download: could not read recent Soulseek failures: %s", exc)
         return frozenset()
     failed: set[str] = set()
@@ -742,7 +742,7 @@ def recent_failed_releases(
     since = ((now or datetime.now(UTC)) - timedelta(days=window)).isoformat(timespec="seconds")
     try:
         rows = history.list_ended_since(since)
-    except sqlite3.Error as exc:
+    except DatabaseError as exc:
         logger.debug("auto-download: could not read recent failed releases: %s", exc)
         return frozenset()
     failed: set[tuple[str, str]] = set()
@@ -774,7 +774,7 @@ def recent_dead_releases(
     since = ((now or datetime.now(UTC)) - timedelta(days=window)).isoformat(timespec="seconds")
     try:
         rows = [row for row in history.list_ended_since(since) if row["source"] != "slskd"]
-    except sqlite3.Error as exc:
+    except DatabaseError as exc:
         logger.debug("auto-download: could not read recent dead releases: %s", exc)
         return frozenset()
     dead: set[tuple[str, str]] = set()
@@ -1114,7 +1114,7 @@ def settle_delivery_states_from_history(
         return 0
     try:
         latest = history.latest_by_request([int(row["id"]) for row in candidates])
-    except sqlite3.Error as exc:
+    except DatabaseError as exc:
         logger.warning("auto-download: could not settle delivery states from history: %s", exc)
         return 0
     settled = 0
@@ -1133,7 +1133,7 @@ def settle_delivery_states_from_history(
                 delivery_state=entry["final_status"],
                 delivery_updated_at=ended.isoformat(timespec="seconds"),
             )
-        except sqlite3.Error as exc:
+        except DatabaseError as exc:
             logger.warning("auto-download: could not settle request %s: %s", request_id, exc)
             continue
         logger.info(
@@ -1209,7 +1209,7 @@ def reopen_stale_failures(
 
     try:
         latest = history.latest_by_request([int(row["id"]) for _, row, _ in stale])
-    except sqlite3.Error as exc:
+    except DatabaseError as exc:
         logger.warning("auto-download: no retries this pass, could not read history: %s", exc)
         return 0
 
@@ -1252,7 +1252,7 @@ def reopen_stale_failures(
             )
             reason = f"Retrying after a {wait} cooldown ({kind}; delivery was {state})"
             result = user_db.reopen_failed_request(request_id, failure_reason=reason)
-        except sqlite3.Error as exc:
+        except DatabaseError as exc:
             logger.warning("auto-download: could not reopen request %s: %s", request_id, exc)
             continue
         if result is not None:
@@ -1361,7 +1361,7 @@ class OwnerPolicy:
             try:
                 user = self._user_db.get_user(user_id=user_id)
                 settings = self._user_db.get_user_settings(user_id) if user else {}
-            except sqlite3.Error as exc:
+            except DatabaseError as exc:
                 logger.warning("auto-download: could not read user %s: %s", user_id, exc)
                 user, settings = None, {}
             if user is None:

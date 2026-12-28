@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from flask import Flask, Response, jsonify, request, session
@@ -13,6 +12,7 @@ from shelfmark.core.activity_view_state_service import (
     ActivityViewStateService,
     user_viewer_scope,
 )
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.download_history_service import (
     ACTIVE_DOWNLOAD_STATUS,
     VALID_TERMINAL_STATUSES,
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from shelfmark.core.user_db import UserDB
 
 logger = setup_logger(__name__)
-_USER_DB_IDENTITY_ERRORS = (sqlite3.Error, OSError)
+_USER_DB_IDENTITY_ERRORS = (DatabaseError, OSError)
 type ActivityRouteResponse = tuple[Response, int]
 
 

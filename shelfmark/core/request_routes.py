@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import sqlite3
 from typing import TYPE_CHECKING, Any
 
 from flask import Flask, Response, jsonify, request, session
 
 from shelfmark.core.api_errors import error_response
+from shelfmark.core.database import DatabaseError
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.notifications import (
     NotificationContext,
@@ -1172,7 +1172,7 @@ def register_request_routes(
                     item_type="request",
                     item_key=f"request:{updated['id']}",
                 )
-            except (OSError, ValueError, sqlite3.Error) as exc:
+            except (OSError, ValueError, DatabaseError) as exc:
                 logger.warning(
                     "Could not restore reopened request #%s to the activity list: %s",
                     updated["id"],

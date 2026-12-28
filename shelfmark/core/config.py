@@ -1,10 +1,11 @@
 """Configuration singleton with ENV > config file > default resolution."""
 
-import sqlite3
 import time
 from importlib import import_module
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Self
+
+from shelfmark.core.database import DatabaseError
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -213,7 +214,7 @@ class Config:
             from shelfmark.core.user_db import open_user_db
 
             user_db = open_user_db()
-        except ImportError, OSError, sqlite3.Error:
+        except ImportError, OSError, DatabaseError:
             # Multi-user support is optional; fall back to global config when unavailable.
             return None
         else:
@@ -232,7 +233,7 @@ class Config:
 
         try:
             settings = user_db.get_user_settings(user_id)
-        except sqlite3.OperationalError, OSError, ValueError, TypeError:
+        except DatabaseError, OSError, ValueError, TypeError:
             return {}
 
         if not isinstance(settings, dict):
