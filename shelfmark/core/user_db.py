@@ -1,17 +1,22 @@
 """SQLite user database for multi-user support."""
 
 import json
-import os
 import secrets
 import sqlite3
 import threading
 import time
-from pathlib import Path
 from typing import Any, ClassVar
 
 from shelfmark.core.activity_view_state_service import user_viewer_scope
 from shelfmark.core.auth_modes import AUTH_SOURCE_BUILTIN, AUTH_SOURCE_SET
-from shelfmark.core.database import Connection, Database, Row, open_database, run_script
+from shelfmark.core.database import (
+    Connection,
+    Database,
+    Row,
+    app_database,
+    open_database,
+    run_script,
+)
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.models import QueueStatus
 from shelfmark.core.request_validation import (
@@ -196,16 +201,17 @@ def new_session_nonce() -> str:
     return secrets.token_hex(16)
 
 
-def get_users_db_path(config_dir: str | None = None) -> str:
-    """Return the configured users database path."""
-    root = config_dir or os.environ.get("CONFIG_DIR", "/config")
-    return str(Path(root) / "users.db")
+def open_user_db(database: Database | str | None = None) -> UserDB:
+    """Return a ``UserDB`` ready for use, on this install's database unless given another."""
+    user_db = UserDB(app_database() if database is None else database)
+    user_db.initialize()
+    return user_db
 
 
 def sync_builtin_admin_user(
     username: str,
     password_hash: str,
-    db_path: str | None = None,
+    database: Database | str | None = None,
 ) -> None:
     """Ensure a local admin user exists for configured builtin credentials."""
     normalized_username = (username or "").strip()
@@ -213,9 +219,7 @@ def sync_builtin_admin_user(
     if not normalized_username or not normalized_hash:
         return
 
-    user_db = UserDB(db_path or get_users_db_path())
-    user_db.initialize()
-
+    user_db = open_user_db(database)
     existing = user_db.get_user(username=normalized_username)
     if existing:
         existing_auth_source = (

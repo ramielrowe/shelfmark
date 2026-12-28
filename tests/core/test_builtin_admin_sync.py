@@ -20,7 +20,7 @@ def test_sync_builtin_admin_user_does_not_overwrite_external_user_with_same_user
             role="user",
         )
 
-        sync_builtin_admin_user("admin", "builtin-hash", db_path=db_path)
+        sync_builtin_admin_user("admin", "builtin-hash", db_path)
 
         refreshed = user_db.get_user(user_id=existing["id"])
         assert refreshed is not None

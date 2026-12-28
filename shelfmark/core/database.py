@@ -13,9 +13,11 @@ Not for databases Shelfmark only reads from, such as a Calibre library.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from contextlib import closing, contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
@@ -136,6 +138,22 @@ class SqliteDatabase:
 def open_database(source: Database | str) -> Database:
     """Return ``source`` itself, or the database kept at that path."""
     return SqliteDatabase(source) if isinstance(source, str) else source
+
+
+_app_databases: dict[str, Database] = {}
+_app_databases_lock = threading.Lock()
+
+
+def app_database() -> Database:
+    """Return the database this install keeps its data in: ``users.db`` in the config folder.
+
+    Every caller gets the same object, so all of them share its write lock.
+    """
+    path = str(Path(os.environ.get("CONFIG_DIR", "/config")) / "users.db")
+    with _app_databases_lock:
+        if path not in _app_databases:
+            _app_databases[path] = open_database(path)
+        return _app_databases[path]
 
 
 def run_script(conn: Connection, script: str) -> None:

@@ -1,10 +1,8 @@
 """Configuration singleton with ENV > config file > default resolution."""
 
-import os
 import sqlite3
 import time
 from importlib import import_module
-from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Self
 
@@ -16,7 +14,6 @@ if TYPE_CHECKING:
 # Import lazily to avoid circular imports
 _registry_module = None
 _env_module = None
-_user_db_module = None
 
 _SETTINGS_REFRESH_COOLDOWN_SECONDS = 0.05
 # Times a cache rebuild reads the settings while config file writes land during
@@ -42,16 +39,6 @@ def _get_env() -> ModuleType:
 
         _env_module = env
     return _env_module
-
-
-def _get_user_db_module() -> type[UserDB]:
-    """Lazy import of user DB module to avoid optional dependency loops."""
-    global _user_db_module
-    if _user_db_module is None:
-        from shelfmark.core.user_db import UserDB
-
-        _user_db_module = UserDB
-    return _user_db_module
 
 
 class Config:
@@ -222,10 +209,10 @@ class Config:
 
         self._user_db_load_attempted = True
         try:
-            user_db_cls = _get_user_db_module()
-            db_path = str(Path(os.environ.get("CONFIG_DIR", "/config")) / "users.db")
-            user_db = user_db_cls(db_path)
-            user_db.initialize()
+            # Imported here: user_db imports modules that import this one.
+            from shelfmark.core.user_db import open_user_db
+
+            user_db = open_user_db()
         except ImportError, OSError, sqlite3.Error:
             # Multi-user support is optional; fall back to global config when unavailable.
             return None

@@ -378,9 +378,9 @@ def _resolve_user_routes(user_id: int | None) -> tuple[list[dict[str, str]], boo
 
 def _get_route_user(user_id: int) -> dict[str, Any] | None:
     try:
-        from shelfmark.core.user_db import UserDB, get_users_db_path
+        from shelfmark.core.user_db import open_user_db
 
-        return UserDB(get_users_db_path()).get_user(user_id=user_id)
+        return open_user_db().get_user(user_id=user_id)
     except (ImportError, OSError, sqlite3.Error) as exc:
         logger.warning("Failed to look up user_id=%s for notification routes: %s", user_id, exc)
         return None

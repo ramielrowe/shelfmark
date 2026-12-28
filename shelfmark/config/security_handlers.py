@@ -1,11 +1,9 @@
 """Operational handlers for security settings (save/actions)."""
 
-import os
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from shelfmark.config.env import DISABLE_LOCAL_AUTH
-from shelfmark.core.user_db import UserDB
+from shelfmark.core.user_db import open_user_db
 from shelfmark.core.utils import normalize_http_url
 from shelfmark.download.network import get_session
 
@@ -22,12 +20,7 @@ _OIDC_REQUIRED_FIELDS = (
 
 
 def _has_local_password_admin() -> bool:
-    root = os.environ.get("CONFIG_DIR", "/config")
-    user_db = UserDB(str(Path(root) / "users.db"))
-    user_db.initialize()
-    return any(
-        user.get("password_hash") and user.get("role") == "admin" for user in user_db.list_users()
-    )
+    return open_user_db().has_admin_with_password()
 
 
 def _load_effective_security_values(values: dict[str, Any]) -> dict[str, Any]:

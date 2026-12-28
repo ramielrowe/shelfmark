@@ -7,7 +7,8 @@ import threading
 
 import pytest
 
-from shelfmark.core.database import SqliteDatabase, open_database, run_script
+from shelfmark.core.database import SqliteDatabase, app_database, open_database, run_script
+from shelfmark.core.user_db import open_user_db
 
 # SQLite's own default is 5000 ms. A start-up migration or a restart reconcile that meets a
 # writer for a few seconds should wait, not raise.
@@ -160,3 +161,22 @@ def test_a_sqlite_file_is_in_wal_mode_once_prepared(database, db_path):
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     finally:
         conn.close()
+
+
+class TestAppDatabase:
+    def test_every_caller_shares_one_object(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+
+        assert app_database() is app_database()
+        assert open_user_db().database is app_database()
+
+    def test_it_follows_the_config_folder(self, monkeypatch, tmp_path):
+        folders = [tmp_path / "one", tmp_path / "two"]
+        for folder in folders:
+            folder.mkdir()
+            monkeypatch.setenv("CONFIG_DIR", str(folder))
+            open_user_db().create_user(username=folder.name)
+
+        for folder in folders:
+            monkeypatch.setenv("CONFIG_DIR", str(folder))
+            assert [user["username"] for user in open_user_db().list_users()] == [folder.name]

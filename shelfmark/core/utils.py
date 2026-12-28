@@ -223,11 +223,9 @@ def _resolve_destination_username(
         return ""
 
     try:
-        from shelfmark.core.user_db import UserDB
+        from shelfmark.core.user_db import open_user_db
 
-        user_db = UserDB(str(Path(os.environ.get("CONFIG_DIR", "/config")) / "users.db"))
-        user_db.initialize()
-        user = user_db.get_user(user_id=user_id)
+        user = open_user_db().get_user(user_id=user_id)
         if not user:
             return ""
         return str(user.get("username") or "").strip()
