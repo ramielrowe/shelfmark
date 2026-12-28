@@ -620,7 +620,8 @@ class UserDB:
             # SQLite has no OFFSET without LIMIT, and Postgres refuses the negative numbers that
             # SQLite reads as "no limit" and "from the start".
             query += " LIMIT ? OFFSET ?"
-            params += [_NO_LIMIT if limit is None or limit < 0 else limit, max(offset, 0)]
+            limit = _NO_LIMIT if limit is None or limit < 0 else min(limit, _NO_LIMIT)
+            params += [limit, min(max(offset, 0), _NO_LIMIT)]
 
         with self._db.read() as conn:
             rows = conn.execute(query, params).fetchall()
