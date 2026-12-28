@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "genDebug.sh"
 
 
@@ -96,6 +98,29 @@ def test_proxy_credentials_are_redacted() -> None:
     assert "HTTP_PROXY=http://[REDACTED]@proxy.local:3128" in lines
     assert "HTTPS_PROXY=socks5://[REDACTED]@10.0.0.1:1080" in lines
     assert "NO_PROXY=localhost" in lines
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://app:s3cret@db/books",
+        "postgresql://app:s3cret#more@db/books",  # Not encoded, so refused, but still logged.
+        "postgresql://db/books?user=app&password=s3cret&sslpassword=s3cret",
+    ],
+)
+def test_the_database_url_is_redacted(url) -> None:
+    lines = _filtered_env_lines({"PATH": "/usr/bin:/bin", "DATABASE_URL": url})
+
+    assert "DATABASE_URL=[REDACTED]" in lines
+    assert "s3cret" not in "".join(lines)
+
+
+def test_the_container_log_in_debug_mode_uses_the_same_filter() -> None:
+    root = Path(__file__).resolve().parents[2]
+    [bundled] = re.findall(r"^\s*(env \| .* \| sort)", (root / "genDebug.sh").read_text(), re.M)
+    [logged] = re.findall(r"^\s*(env \| .*sort)$", (root / "entrypoint.sh").read_text(), re.M)
+
+    assert logged == bundled
 
 
 def test_an_address_after_a_query_or_fragment_is_not_taken_for_credentials(

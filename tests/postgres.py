@@ -15,10 +15,11 @@ import os
 import threading
 from contextlib import contextmanager
 from functools import cache
+from urllib.parse import quote, urlencode
 
 import psycopg
 from psycopg import sql
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict
 
 from shelfmark.core import database
 from shelfmark.core.database import TransactionalDatabase
@@ -39,7 +40,13 @@ def _worker_database() -> PostgresDatabase:
                 sql.Identifier(name)
             )
         )
-    return PostgresDatabase(make_conninfo(SERVER, dbname=name))
+    return PostgresDatabase(database_url(dbname=name))
+
+
+def database_url(**changes: str) -> str:
+    """Return the URL of the test server, with some of its settings changed."""
+    settings = {**conninfo_to_dict(SERVER), **changes}
+    return f"postgresql:///?{urlencode(settings, quote_via=quote)}"
 
 
 class _SchemaDatabase(PostgresDatabase):
@@ -48,6 +55,7 @@ class _SchemaDatabase(PostgresDatabase):
     def __init__(self, schema: str) -> None:
         self._whole = _worker_database()
         self._schema = sql.Identifier(schema)
+        self._ready = True
         TransactionalDatabase.__init__(self)
         with self._whole._connection() as conn:
             conn.read_only = False

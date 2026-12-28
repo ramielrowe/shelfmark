@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from shelfmark.core import queue as queue_module
 from shelfmark.core.models import DownloadTask, QueueStatus
 from shelfmark.core.queue import BookQueue
 
@@ -297,6 +298,61 @@ def test_exception_in_terminal_hook_keeps_task_blocked_until_retry_succeeds():
 
     should_raise = False
     assert queue.add(_make_task("task-1"), replace_completed=True) is True
+
+
+@pytest.mark.parametrize("status", [QueueStatus.COMPLETE, QueueStatus.ERROR, QueueStatus.CANCELLED])
+def test_an_end_that_was_not_recorded_is_recorded_later(monkeypatch, status):
+    monkeypatch.setattr(queue_module, "_RECORDING_RETRY_SECONDS", 0)
+    queue = BookQueue()
+    queue.add(_make_task("task-1"))
+    assert queue.get_next() is not None
+    results = [False, False, True]
+    seen = []
+    queue.set_terminal_status_hook(
+        lambda task_id, ended, _task: seen.append((task_id, ended)) or results.pop(0)
+    )
+    queue.update_status("task-1", status)
+
+    for _ in range(4):
+        queue.retry_failed_recordings()
+
+    assert seen == [("task-1", status)] * 3
+
+
+def test_retries_are_spaced_and_stop_at_the_first_failure():
+    queue = BookQueue()
+    for task_id in ("task-1", "task-2"):
+        queue.add(_make_task(task_id))
+        assert queue.get_next() is not None
+    seen = []
+    queue.set_terminal_status_hook(lambda task_id, *_args: bool(seen.append(task_id)))
+    for task_id in ("task-1", "task-2"):
+        queue.update_status(task_id, QueueStatus.ERROR)
+    seen.clear()
+
+    queue.retry_failed_recordings()
+    queue.retry_failed_recordings()
+
+    assert seen == ["task-1"]
+
+
+@pytest.mark.parametrize("again", ["add", "enqueue_existing"])
+def test_an_unrecorded_failure_is_forgotten_once_the_task_is_queued_again(again):
+    """Recording it late would mark the new attempt as failed."""
+    queue = BookQueue()
+    queue.add(_make_task("task-1"))
+    assert queue.get_next() is not None
+    seen = []
+    queue.set_terminal_status_hook(lambda _id, status, _task: bool(seen.append(status)))
+    queue.update_status("task-1", QueueStatus.ERROR)
+
+    if again == "add":
+        assert queue.add(_make_task("task-1"))
+    else:
+        assert queue.enqueue_existing("task-1")
+    queue.retry_failed_recordings()
+
+    assert seen == [QueueStatus.ERROR]
 
 
 def test_worker_passes_over_replacement_until_queue_hook_finishes():

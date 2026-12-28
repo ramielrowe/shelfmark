@@ -35,6 +35,7 @@ from urllib3.util.connection import allowed_gai_family
 
 from shelfmark.config import env
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import postgres_url
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import coerce_bool, normalize_optional_text
 from shelfmark.core.utils import normalize_http_url
@@ -830,6 +831,31 @@ def _configured_proxy_hostnames() -> set[str]:
     return hosts
 
 
+def _is_database_host(hostname: str) -> bool:
+    """Whether a host is the app's own Postgres server.
+
+    It is part of the deployment, often under a cluster name such as ``db.apps.svc``, so system
+    DNS knows it and the DNS servers picked for reaching book sites do not.
+    """
+    return hostname.lower() in _hosts_in_database_url(postgres_url())
+
+
+@functools.lru_cache(maxsize=1)
+def _hosts_in_database_url(url: str) -> frozenset[str]:
+    if not url:
+        return frozenset()
+    # Imported here: only an install on Postgres needs the driver.
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        hosts = conninfo_to_dict(url).get("host")
+    except psycopg.Error:
+        # The app refuses to start with such a URL, and says why.
+        hosts = None
+    return frozenset(str(hosts or "").lower().split(",")) - {""}
+
+
 def _first_proxy(proxies: dict[str, str] | None) -> str | None:
     """Pick a single proxy URL from a requests-style mapping, for httpx."""
     if not proxies:
@@ -1027,9 +1053,10 @@ def script_environment() -> dict[str, str]:
     matches as a suffix, which is why the app's own value keeps the port, so a name that is
     also a public suffix (a service called ``app`` would then bypass the proxy for every
     ``.app`` site) is left out and keeps only its port entry. A ``NO_PROXY`` that is empty,
-    absent or ``*`` is left as it is.
+    absent or ``*`` is left as it is. The database's password is not passed on.
     """
     env = dict(os.environ)
+    env.pop("DATABASE_URL", None)
     bare = [
         name for name in _configured_local_hostnames(with_port=False) if not _is_public_suffix(name)
     ]
@@ -1694,6 +1721,7 @@ def create_custom_getaddrinfo(
         if (
             _is_ip_address(host_str)
             or _is_local_address(host_str)
+            or _is_database_host(host_str)
             or (skip_check and skip_check(host_str))
         ):
             # Quietly bypass custom resolution for IP/local targets
@@ -1802,6 +1830,7 @@ def create_system_failover_getaddrinfo() -> Callable[
                 _is_auto_dns_mode()
                 and not _is_ip_address(host_str)
                 and not _is_local_address(host_str)
+                and not _is_database_host(host_str)
                 and _current_dns_index + 1 < len(DNS_PROVIDERS)
             ):
                 if host_str not in _switch_logged:

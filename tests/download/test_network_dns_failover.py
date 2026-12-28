@@ -1,5 +1,7 @@
 """Tests for DNS failover and rotation behavior."""
 
+import pytest
+
 
 def _set_auto_dns_mode(monkeypatch):
     import shelfmark.download.network as network
@@ -289,3 +291,32 @@ def test_the_replacement_resolvers_take_the_same_names_as_the_original():
             flags=0,
         )
         assert found[4] == ("127.0.0.1", 80)
+
+
+def test_the_database_host_is_looked_up_in_system_dns(monkeypatch):
+    network = _set_auto_dns_mode(monkeypatch)
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://app:secret@one.db.example/a?host=one.db.example,Two.db.example",
+    )
+    looked_up: list[str] = []
+
+    def refuse(host, *_args):
+        looked_up.append(host)
+        raise OSError("no such host")
+
+    def unexpected(*_args):
+        raise AssertionError("asked the DNS servers meant for book sites")
+
+    monkeypatch.setattr(network, "original_getaddrinfo", refuse)
+    monkeypatch.setattr(network, "switch_dns_provider", unexpected)
+
+    for resolver in (
+        network.create_custom_getaddrinfo(unexpected, unexpected),
+        network.create_system_failover_getaddrinfo(),
+    ):
+        for host in ("one.db.example", "two.db.example"):
+            with pytest.raises(OSError, match="no such host"):
+                resolver(host, 5432)
+
+    assert looked_up == ["one.db.example", "two.db.example"] * 2

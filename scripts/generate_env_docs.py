@@ -137,6 +137,12 @@ def _generate_bootstrap_env_docs() -> list[str]:
             "default": "/config",
         },
         {
+            "name": "DATABASE_URL",
+            "description": "Experimental. Keep users, requests and download history in this Postgres database (15 or newer) instead of SQLite, e.g. postgresql://user:password@host:5432/shelfmark. Percent-encode special characters in the password. Shelfmark creates its tables but not the database. Data already in SQLite is not copied. CONFIG_DIR is still needed for settings.",
+            "type": "string",
+            "default": "unset (SQLite in CONFIG_DIR)",
+        },
+        {
             "name": "LOG_ROOT",
             "description": "Root directory for log files.",
             "type": "string (path)",

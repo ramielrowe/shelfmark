@@ -719,6 +719,7 @@ def sync_env_to_config() -> None:
     config_dir = _get_config_dir()
     plugins_dir = config_dir / "plugins"
     had_existing_search_page_title = "SEARCH_PAGE_TITLE" in load_config_file("general")
+    # Also right with Postgres: an install that dates from before these migrations has files here.
     had_existing_install_state = (
         (config_dir / "settings.json").exists()
         or (config_dir / "users.db").exists()

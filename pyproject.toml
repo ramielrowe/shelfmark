@@ -30,6 +30,9 @@ dependencies = [
     # requests cannot speak. Includes socks (socksio) so DoH works over a SOCKS5 proxy.
     # See shelfmark/download/doh_wireformat.py.
     "httpx[http2,socks]>=0.29.0",
+    # Postgres as the app's own database, when DATABASE_URL is set.
+    "psycopg-pool>=3.3.4",
+    "psycopg[binary]>=3.3.11",
     "publicsuffixlist>=1.1.2.20261220",
     # Runs Tor and WireGuard under tor.sh and wireguard.sh. Installed here and not from apt, which
     # pulls in Debian's Python 3.13.
@@ -48,8 +51,6 @@ browser = [
 dev = [
     "basedpyright>=1.40.2",
     "prek",
-    "psycopg-pool>=3.3.4",
-    "psycopg[binary]>=3.3.11",
     "pytest",
     "pytest-cov",
     "pytest-xdist>=3.8.0",

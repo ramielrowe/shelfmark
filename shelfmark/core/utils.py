@@ -9,7 +9,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from shelfmark.core.database import DatabaseError
+from shelfmark.core.database import DatabaseError, postgres_url
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import normalize_optional_text
 
@@ -231,6 +231,9 @@ def _resolve_destination_username(
             return ""
         return str(user.get("username") or "").strip()
     except ImportError, OSError, DatabaseError:
+        if postgres_url():
+            # Only down for now. Without the name the file would land in the wrong folder.
+            raise
         return ""
 
 

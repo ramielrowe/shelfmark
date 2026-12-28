@@ -26,6 +26,7 @@ pytestmark = pytest.mark.profiles(
     "client-transmission",
     "client-deluge",
     "client-qbittorrent-delayed",
+    "postgres",
 )
 
 BOOK = "Moby Dick"
