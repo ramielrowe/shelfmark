@@ -7,11 +7,13 @@ The tables differ in one way, their column types, which ``migrations`` handles.
 
 from __future__ import annotations
 
+import time
 from contextlib import contextmanager
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg_pool import ConnectionPool
 
 from shelfmark.core.database import (
@@ -21,6 +23,7 @@ from shelfmark.core.database import (
     DatabaseUnavailableError,
     TransactionalDatabase,
 )
+from shelfmark.core.logger import setup_logger
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -28,11 +31,28 @@ if TYPE_CHECKING:
 
     from shelfmark.core.database import Connection, Cursor
 
+logger = setup_logger(__name__)
+
 # One write at a time, and enough for the pages and pollers that read meanwhile.
 _MAX_CONNECTIONS = 10
 # Marks the advisory lock of a Shelfmark writer apart from those of other programs that use
 # the same database. Any number will do, but it must stay the same.
 _WRITE_LOCK = 0x5348_4C46
+# How long a request waits for a connection. Short, because while Postgres is down every request
+# that needs it waits this long before it fails.
+_CONNECTION_TIMEOUT_SECONDS = 10
+# How long the app waits for Postgres when it starts, for when both start together. Well under
+# gunicorn's limit for a worker to start (300 s, in entrypoint.sh).
+_STARTUP_TIMEOUT_SECONDS = 60
+_STARTUP_RETRY_SECONDS = 2
+_CONNECTION_DEFAULTS = {
+    "application_name": "shelfmark",
+    # Without these a server that vanished, such as a pod whose node died, is noticed only
+    # after many minutes.
+    "connect_timeout": "5",
+    "tcp_user_timeout": "30000",
+    "keepalives_idle": "30",
+}
 _LOCK_TIMEOUT = f"{BUSY_TIMEOUT_SECONDS}s"
 
 
@@ -91,25 +111,68 @@ def _postgres_errors() -> Iterator[None]:
         raise DatabaseError(str(exc)) from exc
 
 
+def _connection_settings(url: str) -> dict[str, Any]:
+    """Split a database URL into settings, or raise ``ValueError`` without repeating its password."""
+    try:
+        settings = conninfo_to_dict(url)
+    except psycopg.Error:
+        settings = {}
+    # A password with "@" or "/" in it splits in the wrong place, and the error that follows
+    # would show the rest of it as the host.
+    parts = f"{settings.get('host', '')}{settings.get('dbname', '')}"
+    if (
+        not url.startswith(("postgres://", "postgresql://"))
+        or not settings
+        or "@" in parts
+        or not str(settings.get("port", "0")).replace(",", "").isdigit()
+    ):
+        msg = (
+            "DATABASE_URL is not a valid Postgres URL. It must look like "
+            "postgresql://user:password@host:5432/database, with any special characters in the "
+            "password percent-encoded, such as %40 for @ and %2F for /"
+        )
+        raise ValueError(msg) from None
+    return {**_CONNECTION_DEFAULTS, **settings}
+
+
 class PostgresDatabase(TransactionalDatabase):
     """The app's data in a Postgres database, in the first schema of its search path."""
 
     dialect = "postgres"
 
-    def __init__(self, conninfo: str) -> None:
-        """Use the database at ``conninfo``, a URL or a string of ``key=value`` settings."""
+    def __init__(self, url: str) -> None:
+        """Use the database at ``url``. Nothing connects to it yet."""
         super().__init__()
+        self._settings = _connection_settings(url)
+        self._ready = False
         self._pool = ConnectionPool(
-            conninfo,
             min_size=1,
             max_size=_MAX_CONNECTIONS,
-            timeout=BUSY_TIMEOUT_SECONDS,
+            timeout=_CONNECTION_TIMEOUT_SECONDS,
             open=False,
+            # Tried before each use, so that a restart of Postgres does not fail the first
+            # requests after it.
+            check=ConnectionPool.check_connection,
             name="shelfmark",
             # No prepared statements: a pooler such as PgBouncer between the app and Postgres may
             # give each transaction a different connection.
-            kwargs={"row_factory": _row_factory, "prepare_threshold": None},
+            kwargs={**self._settings, "row_factory": _row_factory, "prepare_threshold": None},
         )
+
+    def _wait_until_ready(self) -> None:
+        deadline = time.monotonic() + _STARTUP_TIMEOUT_SECONDS
+        while True:
+            try:
+                # Not through the pool, whose own error does not say what went wrong.
+                psycopg.connect(**self._settings).close()
+            except psycopg.OperationalError as exc:
+                if time.monotonic() >= deadline:
+                    msg = f"Could not connect to Postgres (DATABASE_URL): {exc}"
+                    raise DatabaseUnavailableError(msg) from None
+                logger.warning("Waiting for Postgres: %s", exc)
+                time.sleep(_STARTUP_RETRY_SECONDS)
+            else:
+                return
 
     @contextmanager
     def _connection(self) -> Iterator[psycopg.Connection[_Row]]:
@@ -140,7 +203,10 @@ class PostgresDatabase(TransactionalDatabase):
             yield _Connection(conn)
 
     def prepare(self) -> None:
-        """Nothing to set up: Postgres readers and writers never block each other."""
+        """Wait for Postgres to accept connections, the first time. It needs no other set-up."""
+        if not self._ready:
+            self._wait_until_ready()
+            self._ready = True
 
     def close(self) -> None:
         """Close every connection. The database cannot be used afterwards."""

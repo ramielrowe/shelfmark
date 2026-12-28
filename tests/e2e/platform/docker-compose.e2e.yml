@@ -44,6 +44,8 @@ services:
       DISABLE_LOCAL_AUTH: "${SM_DISABLE_LOCAL_AUTH:-true}"
       PUID: "${SM_PUID:-1000}"
       PGID: "${SM_PGID:-1000}"
+      # --- the app's own database (profile: postgres); empty means SQLite ---
+      DATABASE_URL: "${SM_DATABASE_URL:-}"
       # --- source / mirror config (cluster 2/3) ---
       DIRECT_DOWNLOAD_ENABLED: "${SM_DIRECT_DOWNLOAD_ENABLED:-true}"
       AA_ADDITIONAL_URLS: "${SM_AA_URL:-http://mock-aa}"
@@ -298,6 +300,20 @@ services:
       - ./.state/downloads:/downloads
     networks:
       - e2e
+
+  # ----- The app's own database (profile: postgres) ----------------------- #
+  # Its alias looks like a public host name, which must still go to system DNS.
+  postgres:
+    image: postgres:19
+    container_name: e2e-postgres
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_USER: shelfmark
+      POSTGRES_PASSWORD: "e2e/p@ss"
+    networks:
+      e2e:
+        aliases:
+          - e2e-db.example.com
 
   # ----- Real Deluge client (profile: client-deluge) ---------------------- #
   # shelfmark talks to deluge-web (default WebUI password "deluge"), which

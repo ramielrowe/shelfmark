@@ -5,7 +5,7 @@ from importlib import import_module
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Self
 
-from shelfmark.core.database import DatabaseError, DatabaseUnavailableError
+from shelfmark.core.database import DatabaseError, DatabaseUnavailableError, postgres_url
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -215,6 +215,10 @@ class Config:
 
             user_db = open_user_db()
         except ImportError, OSError, DatabaseError:
+            if postgres_url():
+                # Only down for now. The global settings are not what this user chose.
+                self._user_db_load_attempted = False
+                raise
             # Multi-user support is optional; fall back to global config when unavailable.
             return None
         else:
@@ -234,6 +238,8 @@ class Config:
         try:
             settings = user_db.get_user_settings(user_id)
         except DatabaseUnavailableError, OSError, ValueError, TypeError:
+            if postgres_url():
+                raise
             return {}
 
         if not isinstance(settings, dict):

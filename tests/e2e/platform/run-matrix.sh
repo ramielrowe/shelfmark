@@ -13,7 +13,7 @@ if [[ $# -gt 0 ]]; then
 else
   PROFILES=(baseline bypasser-external bypasser-disabled dns-manual dns-blocked dns-doh \
             proxy-http proxy-socks tor client-transmission client-deluge \
-            client-qbittorrent-delayed)
+            client-qbittorrent-delayed postgres)
 fi
 
 # Build the (heavy) images once, then reuse them across every profile so the

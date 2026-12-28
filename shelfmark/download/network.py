@@ -35,6 +35,7 @@ from urllib3.util.connection import allowed_gai_family
 
 from shelfmark.config import env
 from shelfmark.core.config import config as app_config
+from shelfmark.core.database import postgres_url
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import coerce_bool, normalize_optional_text
 from shelfmark.core.utils import normalize_http_url
@@ -828,6 +829,18 @@ def _configured_proxy_hostnames() -> set[str]:
     ):
         _add_proxy_host(hosts, os.environ.get(env_key, ""))
     return hosts
+
+
+def _is_database_host(hostname: str) -> bool:
+    """Whether a host is the app's own Postgres server.
+
+    It is part of the deployment, often under a cluster name such as ``db.apps.svc``, so system
+    DNS knows it and the DNS servers picked for reaching book sites do not.
+    """
+    servers = urllib.parse.urlsplit(postgres_url()).netloc.rpartition("@")[2]
+    return hostname.lower() in {
+        urllib.parse.urlsplit(f"//{server}").hostname for server in servers.split(",")
+    }
 
 
 def _first_proxy(proxies: dict[str, str] | None) -> str | None:
@@ -1694,6 +1707,7 @@ def create_custom_getaddrinfo(
         if (
             _is_ip_address(host_str)
             or _is_local_address(host_str)
+            or _is_database_host(host_str)
             or (skip_check and skip_check(host_str))
         ):
             # Quietly bypass custom resolution for IP/local targets
@@ -1802,6 +1816,7 @@ def create_system_failover_getaddrinfo() -> Callable[
                 _is_auto_dns_mode()
                 and not _is_ip_address(host_str)
                 and not _is_local_address(host_str)
+                and not _is_database_host(host_str)
                 and _current_dns_index + 1 < len(DNS_PROVIDERS)
             ):
                 if host_str not in _switch_logged:

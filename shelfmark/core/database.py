@@ -14,6 +14,7 @@ Not for databases Shelfmark only reads from, such as a Calibre library.
 
 from __future__ import annotations
 
+import atexit
 import os
 import sqlite3
 import threading
@@ -142,6 +143,17 @@ class TransactionalDatabase(ABC):
         """Lend a connection in a transaction that no other process can write beside."""
 
     @contextmanager
+    def _turn_to_write(self) -> Iterator[None]:
+        # Bounded, so that writers do not pile up behind each other while the database is down.
+        if not self._write_lock.acquire(timeout=BUSY_TIMEOUT_SECONDS):
+            msg = f"Another write took longer than {BUSY_TIMEOUT_SECONDS} seconds"
+            raise DatabaseUnavailableError(msg)
+        try:
+            yield
+        finally:
+            self._write_lock.release()
+
+    @contextmanager
     def read(self) -> Iterator[Connection]:
         """Open a connection for queries. It cannot write, unless it joins a ``write()``."""
         outer: Connection | None = getattr(self._current, "conn", None)
@@ -171,7 +183,7 @@ class TransactionalDatabase(ABC):
                 finally:
                     outer.execute("RELEASE SAVEPOINT nested_write")
             return
-        with self._errors(), self._write_lock, self._open_write() as conn:
+        with self._errors(), self._turn_to_write(), self._open_write() as conn:
             self._current.conn = conn
             try:
                 yield conn
@@ -233,16 +245,34 @@ _app_databases: dict[str, Database] = {}
 _app_databases_lock = threading.Lock()
 
 
-def app_database() -> Database:
-    """Return the database this install keeps its data in: ``users.db`` in the config folder.
+def postgres_url() -> str:
+    """Return the ``DATABASE_URL`` of the Postgres database to use, or "" to use SQLite.
 
-    Every caller gets the same object, so all of them share its write lock.
+    With Postgres the database is required: the app does not start without it, and what needs
+    it fails while it is down. On SQLite an unusable config folder only turns user accounts off.
     """
-    path = str(Path(os.environ.get("CONFIG_DIR", "/config")) / "users.db")
+    return os.environ.get("DATABASE_URL", "").strip()
+
+
+def app_database() -> Database:
+    """Return the database this install keeps its data in.
+
+    That is ``users.db`` in the config folder, unless ``DATABASE_URL`` names a Postgres
+    database. Every caller gets the same object, so all of them share its write lock.
+    """
+    url = postgres_url()
+    source = url or str(Path(os.environ.get("CONFIG_DIR", "/config")) / "users.db")
     with _app_databases_lock:
-        if path not in _app_databases:
-            _app_databases[path] = open_database(path)
-        return _app_databases[path]
+        if source not in _app_databases:
+            if url:
+                # Imported here: it imports this module, and SQLite installs do not need it.
+                from shelfmark.core.postgres import PostgresDatabase
+
+                database = _app_databases[source] = PostgresDatabase(url)
+                atexit.register(database.close)
+            else:
+                _app_databases[source] = open_database(source)
+        return _app_databases[source]
 
 
 def run_script(conn: Connection, script: str) -> None:

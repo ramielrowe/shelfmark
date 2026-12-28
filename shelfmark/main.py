@@ -58,7 +58,7 @@ from shelfmark.core.auth_routes import (  # noqa: F401
     register_auth_routes,
 )
 from shelfmark.core.config import config as app_config
-from shelfmark.core.database import DatabaseError, DatabaseUnavailableError
+from shelfmark.core.database import DatabaseError, DatabaseUnavailableError, postgres_url
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.download_recording import register_download_recording
 from shelfmark.core.logger import setup_logger
@@ -184,7 +184,8 @@ _migrate_security_settings()
 migrate_audiobook_format_settings()
 
 # Initialize user database and register multi-user routes
-# If CONFIG_DIR doesn't exist or is read-only, multi-user features will be disabled
+# If CONFIG_DIR doesn't exist or is read-only, multi-user features will be disabled. With
+# Postgres the app stops instead: running without accounts would open it to everyone.
 user_db: UserDB | None = None
 download_history_service: DownloadHistoryService | None = None
 activity_view_state_service: ActivityViewStateService | None = None
@@ -215,6 +216,9 @@ try:
     )
     register_series_gap_routes(app, user_db)
 except (DatabaseUnavailableError, OSError) as e:
+    if postgres_url():
+        msg = f"Shelfmark cannot start without its database. {e}"
+        raise RuntimeError(msg) from None
     logger.warning(
         "User database initialization failed: %s. Multi-user authentication features will be disabled. Ensure CONFIG_DIR (%s) exists and is writable.",
         e,
