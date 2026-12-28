@@ -39,7 +39,10 @@ class DatabaseError(Exception):
 
 
 class DatabaseUnavailableError(DatabaseError):
-    """The database could not be opened, was busy for too long, or failed to answer."""
+    """The database could not be opened, was busy for too long, or failed to answer.
+
+    On SQLite also a missing table or column, which SQLite does not tell apart from these.
+    """
 
 
 class ConstraintError(DatabaseError):
