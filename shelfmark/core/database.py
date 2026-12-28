@@ -135,9 +135,9 @@ class SqliteDatabase:
             conn.execute("PRAGMA journal_mode=WAL")
 
 
-def open_database(path: str) -> Database:
-    """Return the app database kept at ``path``."""
-    return SqliteDatabase(path)
+def open_database(source: Database | str) -> Database:
+    """Return ``source`` itself, or the database kept at that path."""
+    return SqliteDatabase(source) if isinstance(source, str) else source
 
 
 def run_script(conn: Connection, script: str) -> None:

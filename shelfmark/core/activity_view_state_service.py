@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from shelfmark.core.database import open_database
 from shelfmark.core.request_helpers import now_utc_iso
+
+if TYPE_CHECKING:
+    from shelfmark.core.database import Database
 
 VALID_ACTIVITY_ITEM_TYPES = frozenset({"download", "request"})
 ADMIN_VIEWER_SCOPE = "admin:shared"
@@ -75,9 +78,9 @@ def _normalize_item_key(item_key: object, *, item_type: str) -> str:
 class ActivityViewStateService:
     """Service for per-viewer activity dismissal and history visibility."""
 
-    def __init__(self, db_path: str) -> None:
-        """Initialize the service with the SQLite state database path."""
-        self._db = open_database(db_path)
+    def __init__(self, database: Database | str) -> None:
+        """Keep activity state in ``database``, or in the one at that path."""
+        self._db = open_database(database)
 
     def list_hidden(
         self,

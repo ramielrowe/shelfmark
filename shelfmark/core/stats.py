@@ -6,9 +6,11 @@ on a read-only connection.
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from shelfmark.core.database import Connection, Database
 
 _INTERRUPTED_MESSAGE = "Interrupted"  # What the startup sweep writes for a restart casualty.
 _FORMATS = ("ebook", "audiobook")
@@ -18,7 +20,7 @@ def _since(now: datetime, days: int) -> str:
     return (now - timedelta(days=days)).isoformat()
 
 
-def _added(conn: sqlite3.Connection, now: datetime) -> dict[str, int]:
+def _added(conn: Connection, now: datetime) -> dict[str, int]:
     out: dict[str, int] = {}
     for days in (7, 30):
         rows = conn.execute(
@@ -37,17 +39,15 @@ def _added(conn: sqlite3.Connection, now: datetime) -> dict[str, int]:
     return out
 
 
-def _count(conn: sqlite3.Connection, sql: str, params: tuple[Any, ...] = ()) -> int:
+def _count(conn: Connection, sql: str, params: tuple[Any, ...] = ()) -> int:
     row = conn.execute(sql, params).fetchone()
     return int(row[0]) if row else 0
 
 
-def collect(db_path: str, *, now: datetime | None = None) -> dict[str, Any]:
+def collect(database: Database, *, now: datetime | None = None) -> dict[str, Any]:
     """Counters for the dashboard, as of ``now`` (UTC)."""
     now = now or datetime.now(UTC)
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    try:
+    with database.read() as conn:
         week = _since(now, 7)
         awaiting = _count(
             conn,
@@ -104,5 +104,3 @@ def collect(db_path: str, *, now: datetime | None = None) -> dict[str, Any]:
                 ),
             },
         }
-    finally:
-        conn.close()

@@ -193,7 +193,7 @@ class TestQueries:
 
     @pytest.fixture
     def history(self, user_db):
-        return DownloadHistoryService(user_db.db_path)
+        return DownloadHistoryService(user_db.database)
 
     @staticmethod
     def _request(user_db, user_id, book_data):
@@ -243,12 +243,12 @@ class TestQueries:
         for task_id in ("mine", "early", "elsewhere"):
             self._download(history, task_id)
         db_rows.execute(
-            user_db.db_path,
+            user_db.database,
             "UPDATE download_history SET queued_at = '2026-01-01T00:00:00+00:00' "
             "WHERE task_id = 'early'",
         )
         db_rows.execute(
-            user_db.db_path,
+            user_db.database,
             "UPDATE download_history SET source = 'slskd' WHERE task_id = 'elsewhere'",
         )
 
@@ -260,10 +260,10 @@ class TestQueries:
         for task_id in ("long", "over"):
             self._download(history, task_id, status="error", message="failed")
         db_rows.execute(
-            user_db.db_path, "UPDATE download_history SET queued_at = '2026-01-01T00:00:00+00:00'"
+            user_db.database, "UPDATE download_history SET queued_at = '2026-01-01T00:00:00+00:00'"
         )
         db_rows.execute(
-            user_db.db_path,
+            user_db.database,
             "UPDATE download_history SET terminal_at = queued_at WHERE task_id = 'over'",
         )
 

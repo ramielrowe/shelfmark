@@ -33,7 +33,7 @@ def _create_user(main_module, *, prefix: str) -> dict:
 
 def _read_download_history_row(main_module, task_id: str):
     rows = db_rows.fetch_all(
-        main_module.user_db.db_path,
+        main_module.user_db.database,
         "SELECT * FROM download_history WHERE task_id = ?",
         (task_id,),
     )
