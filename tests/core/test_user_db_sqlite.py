@@ -553,7 +553,8 @@ def _columns(path):
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
         return {
-            name: {row[1] for row in conn.execute(f"PRAGMA table_info({name})")}
+            # Name, type, NOT NULL, default and primary key; upgraded files differ in the order.
+            name: {tuple(row[1:]) for row in conn.execute(f"PRAGMA table_info({name})")}
             for (name,) in tables
         }
     finally:
@@ -578,7 +579,11 @@ class TestUpgradeFromTheOldestFile:
         new_path = str(tmp_path / "new.db")
         UserDB(new_path).initialize()
 
-        assert _columns(db_path) == _columns(new_path)
+        old, new = _columns(db_path), _columns(new_path)
+        # SQLite cannot add a column that defaults to the time. Every insert gives this one.
+        old["download_history"].remove(("queued_at", "TIMESTAMP", 0, None, 0))
+        new["download_history"].remove(("queued_at", "TIMESTAMP", 0, "CURRENT_TIMESTAMP", 0))
+        assert old == new
 
     def test_its_rows_are_kept_and_filled_in(self, upgraded, db_path):
         from shelfmark.core.download_history_service import DownloadHistoryService
@@ -599,3 +604,30 @@ class TestUpgradeFromTheOldestFile:
         upgraded.initialize()
 
         assert (upgraded.list_users(), upgraded.list_requests()) == before
+
+
+def test_delivery_states_of_earlier_releases_are_brought_up_to_date(db_path):
+    """Files from between the first tables and now have the columns, with older values."""
+    from shelfmark.core.user_db import UserDB
+
+    conn = sqlite3.connect(db_path)
+    conn.executescript(_OLDEST_SCHEMA)
+    conn.executescript("""
+        ALTER TABLE download_requests ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'none';
+        ALTER TABLE download_requests ADD COLUMN delivery_updated_at TIMESTAMP;
+        UPDATE download_requests SET delivery_state = 'done', reviewed_at = '2026-01-01 00:00:00';
+        INSERT INTO download_requests (id, user_id, content_type, request_level, policy_mode,
+                                       book_data, delivery_state, created_at)
+            VALUES (6, 1, 'ebook', 'book', 'request_book', '{}', 'queued', '2026-01-02 00:00:00');
+    """)
+    conn.close()
+
+    db = UserDB(db_path)
+    db.initialize()
+
+    old, queued = db.get_request(5), db.get_request(6)
+    assert old["delivery_state"] == "none"
+    assert (queued["delivery_state"], queued["delivery_updated_at"]) == (
+        "queued",
+        "2026-01-02 00:00:00",
+    )
