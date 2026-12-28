@@ -275,109 +275,111 @@ def upsert_external_user(
     )
     normalized_role = _normalize_role(role)
 
-    matched, match_reason = find_external_user_match(
-        user_db,
-        auth_source=auth_source,
-        username=normalized_username,
-        email=normalized_email,
-        subject_field=subject_field,
-        subject=subject,
-        allow_email_link=allow_email_link,
-    )
-    resolved_alias_suffix = alias_suffix or f"__{auth_source}"
-    update_username: str | object = UNSET
-    if (
-        matched is not None
-        and sync_username
-        and normalize_auth_source(matched.get("auth_source"), matched.get("oidc_subject"))
-        == auth_source
-    ):
-        update_username = _resolve_update_username(
+    # One step, so that two sign-ins at once cannot both create the account.
+    with user_db.transaction():
+        matched, match_reason = find_external_user_match(
             user_db,
-            current_user=matched,
+            auth_source=auth_source,
+            username=normalized_username,
+            email=normalized_email,
+            subject_field=subject_field,
+            subject=subject,
+            allow_email_link=allow_email_link,
+        )
+        resolved_alias_suffix = alias_suffix or f"__{auth_source}"
+        update_username: str | object = UNSET
+        if (
+            matched is not None
+            and sync_username
+            and normalize_auth_source(matched.get("auth_source"), matched.get("oidc_subject"))
+            == auth_source
+        ):
+            update_username = _resolve_update_username(
+                user_db,
+                current_user=matched,
+                requested_username=normalized_username,
+                strategy=collision_strategy,
+                alias_suffix=resolved_alias_suffix,
+            )
+        updates = _build_updates(
+            auth_source=auth_source,
+            role=normalized_role,
+            sync_role=sync_role,
+            username=update_username,
+            email=normalized_email if email is not UNSET else UNSET,
+            display_name=normalized_display_name if display_name is not UNSET else UNSET,
+            avatar_url=avatar_url,
+            subject_field=subject_field,
+            subject=subject,
+        )
+        if matched is not None:
+            _clear_previous_avatar(updates, matched)
+            user_db.update_user(matched["id"], **updates)
+            mapped = user_db.get_user(user_id=matched["id"]) or matched
+            logger.info(
+                "External user mapped to existing Shelfmark user (source=%s, context=%s, reason=%s, external_username=%s, shelfmark_user_id=%s, shelfmark_username=%s)",
+                auth_source,
+                context or "unspecified",
+                match_reason,
+                normalized_username,
+                mapped["id"],
+                mapped["username"],
+            )
+            return mapped, "updated"
+
+        if not allow_create:
+            logger.info(
+                "External user could not be mapped and creation is disabled (source=%s, context=%s, external_username=%s)",
+                auth_source,
+                context or "unspecified",
+                normalized_username,
+            )
+            return None, "not_found"
+
+        create_username, takeover_target, create_reason = _resolve_create_username(
+            user_db,
+            auth_source=auth_source,
             requested_username=normalized_username,
             strategy=collision_strategy,
             alias_suffix=resolved_alias_suffix,
         )
-    updates = _build_updates(
-        auth_source=auth_source,
-        role=normalized_role,
-        sync_role=sync_role,
-        username=update_username,
-        email=normalized_email if email is not UNSET else UNSET,
-        display_name=normalized_display_name if display_name is not UNSET else UNSET,
-        avatar_url=avatar_url,
-        subject_field=subject_field,
-        subject=subject,
-    )
-    if matched is not None:
-        _clear_previous_avatar(updates, matched)
-        user_db.update_user(matched["id"], **updates)
-        mapped = user_db.get_user(user_id=matched["id"]) or matched
-        logger.info(
-            "External user mapped to existing Shelfmark user (source=%s, context=%s, reason=%s, external_username=%s, shelfmark_user_id=%s, shelfmark_username=%s)",
-            auth_source,
-            context or "unspecified",
-            match_reason,
-            normalized_username,
-            mapped["id"],
-            mapped["username"],
-        )
-        return mapped, "updated"
+        if takeover_target is not None:
+            _clear_previous_avatar(updates, takeover_target)
+            user_db.update_user(takeover_target["id"], **updates)
+            mapped = user_db.get_user(user_id=takeover_target["id"]) or takeover_target
+            logger.info(
+                "External user mapped to existing Shelfmark user (source=%s, context=%s, reason=%s, external_username=%s, shelfmark_user_id=%s, shelfmark_username=%s)",
+                auth_source,
+                context or "unspecified",
+                create_reason,
+                normalized_username,
+                mapped["id"],
+                mapped["username"],
+            )
+            return mapped, "updated"
 
-    if not allow_create:
-        logger.info(
-            "External user could not be mapped and creation is disabled (source=%s, context=%s, external_username=%s)",
-            auth_source,
-            context or "unspecified",
-            normalized_username,
-        )
-        return None, "not_found"
+        create_kwargs: dict[str, Any] = {
+            "username": create_username,
+            "auth_source": auth_source,
+            "role": normalized_role,
+        }
+        if email is not UNSET:
+            create_kwargs["email"] = normalized_email
+        if display_name is not UNSET:
+            create_kwargs["display_name"] = normalized_display_name
+        if avatar_url is not UNSET:
+            create_kwargs["avatar_url"] = avatar_url
+        if subject_field == "oidc_subject" and subject:
+            create_kwargs["oidc_subject"] = subject
 
-    create_username, takeover_target, create_reason = _resolve_create_username(
-        user_db,
-        auth_source=auth_source,
-        requested_username=normalized_username,
-        strategy=collision_strategy,
-        alias_suffix=resolved_alias_suffix,
-    )
-    if takeover_target is not None:
-        _clear_previous_avatar(updates, takeover_target)
-        user_db.update_user(takeover_target["id"], **updates)
-        mapped = user_db.get_user(user_id=takeover_target["id"]) or takeover_target
+        created = user_db.create_user(**create_kwargs)
         logger.info(
-            "External user mapped to existing Shelfmark user (source=%s, context=%s, reason=%s, external_username=%s, shelfmark_user_id=%s, shelfmark_username=%s)",
+            "External user created Shelfmark user (source=%s, context=%s, reason=%s, external_username=%s, shelfmark_user_id=%s, shelfmark_username=%s)",
             auth_source,
             context or "unspecified",
             create_reason,
             normalized_username,
-            mapped["id"],
-            mapped["username"],
+            created["id"],
+            created["username"],
         )
-        return mapped, "updated"
-
-    create_kwargs: dict[str, Any] = {
-        "username": create_username,
-        "auth_source": auth_source,
-        "role": normalized_role,
-    }
-    if email is not UNSET:
-        create_kwargs["email"] = normalized_email
-    if display_name is not UNSET:
-        create_kwargs["display_name"] = normalized_display_name
-    if avatar_url is not UNSET:
-        create_kwargs["avatar_url"] = avatar_url
-    if subject_field == "oidc_subject" and subject:
-        create_kwargs["oidc_subject"] = subject
-
-    created = user_db.create_user(**create_kwargs)
-    logger.info(
-        "External user created Shelfmark user (source=%s, context=%s, reason=%s, external_username=%s, shelfmark_user_id=%s, shelfmark_username=%s)",
-        auth_source,
-        context or "unspecified",
-        create_reason,
-        normalized_username,
-        created["id"],
-        created["username"],
-    )
-    return created, "created"
+        return created, "created"

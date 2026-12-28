@@ -7,7 +7,6 @@ The tables differ in one way, their column types, which ``migrations`` handles.
 
 from __future__ import annotations
 
-import threading
 from contextlib import contextmanager
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -20,10 +19,12 @@ from shelfmark.core.database import (
     ConstraintError,
     DatabaseError,
     DatabaseUnavailableError,
+    TransactionalDatabase,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence
+    from contextlib import AbstractContextManager
 
     from shelfmark.core.database import Connection, Cursor
 
@@ -109,13 +110,14 @@ def _postgres_errors() -> Iterator[None]:
         raise DatabaseError(str(exc)) from exc
 
 
-class PostgresDatabase:
+class PostgresDatabase(TransactionalDatabase):
     """The app's data in a Postgres database, in the first schema of its search path."""
 
     dialect = "postgres"
 
     def __init__(self, conninfo: str) -> None:
         """Use the database at ``conninfo``, a URL or a string of ``key=value`` settings."""
+        super().__init__()
         self._pool = ConnectionPool(
             conninfo,
             min_size=1,
@@ -131,8 +133,6 @@ class PostgresDatabase:
             # give each transaction a different connection.
             kwargs={"row_factory": _row_factory, "prepare_threshold": None},
         )
-        # Threads queue here, so that waiting writers do not use up the connections.
-        self._write_lock = threading.Lock()
 
     @contextmanager
     def _connection(self) -> Iterator[psycopg.Connection[_Row]]:
@@ -141,17 +141,18 @@ class PostgresDatabase:
         with self._pool.connection() as conn:
             yield conn
 
+    def _errors(self) -> AbstractContextManager[None]:
+        return _postgres_errors()
+
     @contextmanager
-    def read(self) -> Iterator[Connection]:
-        """Open a connection for queries. It cannot write."""
-        with _postgres_errors(), self._connection() as conn:
+    def _open_read(self) -> Iterator[Connection]:
+        with self._connection() as conn:
             conn.read_only = True
             yield _Connection(conn)
 
     @contextmanager
-    def write(self) -> Iterator[Connection]:
-        """Open a transaction: saved when the block ends, undone if it raises."""
-        with _postgres_errors(), self._write_lock, self._connection() as conn:
+    def _open_write(self) -> Iterator[Connection]:
+        with self._connection() as conn:
             conn.read_only = False
             conn.execute("SELECT set_config('lock_timeout', %s, true)", (_LOCK_TIMEOUT,))
             # Held until the transaction ends. Without it another process, such as an old pod

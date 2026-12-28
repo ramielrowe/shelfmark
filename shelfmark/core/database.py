@@ -6,8 +6,9 @@ block ends and undone if it raises, and only one runs at a time, so a check made
 block still holds when the block writes. It should do nothing slow, because every other writer
 waits for it.
 
-A ``write()`` may not be entered inside another one: it would wait for itself. Pass the
-connection on instead.
+Inside a ``write()``, further reads and writes of the same ``Database`` object by the same
+thread join it. That is how several calls, such as a check and the change that depends on it,
+become one step.
 
 Not for databases Shelfmark only reads from, such as a Calibre library.
 """
@@ -17,6 +18,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+from abc import ABC, abstractmethod
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -121,17 +123,79 @@ def _sqlite_errors() -> Iterator[None]:
         raise DatabaseError(str(exc)) from exc
 
 
-class SqliteDatabase:
+class TransactionalDatabase(ABC):
+    """What both databases share: writers take turns, and nested calls join the outer one."""
+
+    def __init__(self) -> None:
+        """Start with nobody writing."""
+        # Threads that share this object queue here first. SQLite's own wait polls with a
+        # growing delay and holds up every greenlet of the process, and on Postgres every
+        # waiting writer would hold a connection.
+        self._write_lock = threading.Lock()
+        self._current = threading.local()
+
+    @abstractmethod
+    def _errors(self) -> AbstractContextManager[None]:
+        """Raise the driver's errors as this module's."""
+
+    @abstractmethod
+    def _open_read(self) -> AbstractContextManager[Connection]:
+        """Lend a connection that cannot write."""
+
+    @abstractmethod
+    def _open_write(self) -> AbstractContextManager[Connection]:
+        """Lend a connection in a transaction that no other process can write beside."""
+
+    @contextmanager
+    def read(self) -> Iterator[Connection]:
+        """Open a connection for queries. It cannot write, unless it joins a ``write()``."""
+        outer: Connection | None = getattr(self._current, "conn", None)
+        if outer is not None:
+            with self._errors():
+                yield outer
+            return
+        with self._errors(), self._open_read() as conn:
+            yield conn
+
+    @contextmanager
+    def write(self) -> Iterator[Connection]:
+        """Open a transaction: saved when the block ends, undone if it raises.
+
+        Inside another ``write()`` only this block's changes are undone if it raises, and they
+        are saved when the outer one ends.
+        """
+        outer: Connection | None = getattr(self._current, "conn", None)
+        if outer is not None:
+            with self._errors():
+                outer.execute("SAVEPOINT nested_write")
+                try:
+                    yield outer
+                except BaseException:
+                    outer.execute("ROLLBACK TO SAVEPOINT nested_write")
+                    raise
+                finally:
+                    outer.execute("RELEASE SAVEPOINT nested_write")
+            return
+        with self._errors(), self._write_lock, self._open_write() as conn:
+            self._current.conn = conn
+            try:
+                yield conn
+            finally:
+                self._current.conn = None
+
+
+class SqliteDatabase(TransactionalDatabase):
     """The app's data in a SQLite file."""
 
     dialect = "sqlite"
 
     def __init__(self, path: str) -> None:
         """Use the file at ``path``, which is created when it is first opened."""
+        super().__init__()
         self.path = path
-        # Threads that share this object queue here rather than in SQLite, whose own wait polls
-        # with a growing delay and holds up every greenlet of the process.
-        self._write_lock = threading.Lock()
+
+    def _errors(self) -> AbstractContextManager[None]:
+        return _sqlite_errors()
 
     def _connect(self) -> sqlite3.Connection:
         # isolation_level=None: transactions begin where write() says, not at the first change.
@@ -141,16 +205,14 @@ class SqliteDatabase:
         return conn
 
     @contextmanager
-    def read(self) -> Iterator[Connection]:
-        """Open a connection for queries. It cannot write."""
-        with _sqlite_errors(), closing(self._connect()) as conn:
+    def _open_read(self) -> Iterator[Connection]:
+        with closing(self._connect()) as conn:
             conn.execute("PRAGMA query_only = ON")
             yield conn
 
     @contextmanager
-    def write(self) -> Iterator[Connection]:
-        """Open a transaction: saved when the block ends, undone if it raises."""
-        with _sqlite_errors(), self._write_lock, closing(self._connect()) as conn:
+    def _open_write(self) -> Iterator[Connection]:
+        with closing(self._connect()) as conn:
             # IMMEDIATE takes SQLite's write lock before the block reads anything, so that
             # another process cannot change what the block has checked.
             conn.execute("BEGIN IMMEDIATE")

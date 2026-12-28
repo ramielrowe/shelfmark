@@ -21,6 +21,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from shelfmark.core import database
+from shelfmark.core.database import TransactionalDatabase
 from shelfmark.core.postgres import PostgresDatabase
 
 SERVER = os.environ.get("SHELFMARK_TEST_POSTGRES", "")
@@ -47,7 +48,7 @@ class _SchemaDatabase(PostgresDatabase):
     def __init__(self, schema: str) -> None:
         self._whole = _worker_database()
         self._schema = sql.Identifier(schema)
-        self._write_lock = threading.Lock()
+        TransactionalDatabase.__init__(self)
         with self._whole._connection() as conn:
             conn.read_only = False
             conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(self._schema))

@@ -5,7 +5,7 @@ checks a signed-in session against users.db on every request.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from flask import Response, g, jsonify, request, session
 
@@ -35,12 +35,15 @@ def _raise_runtime_error(message: str) -> NoReturn:
     raise RuntimeError(message)
 
 
-def _proxy_default_is_admin(db: UserDB) -> bool:
-    """Role for a proxy user seen for the first time when no admin group is configured.
+def _proxy_is_admin(db: UserDB, user: dict[str, Any] | None) -> bool:
+    """Whether a proxy user is an admin when no admin group is configured.
 
-    The first account ever provisioned is an admin so the instance is never left without
-    one; later accounts follow PROXY_AUTH_DEFAULT_ROLE (default: user).
+    A known user keeps their role. The first account ever provisioned is an admin so the
+    instance is never left without one; later accounts follow PROXY_AUTH_DEFAULT_ROLE
+    (default: user).
     """
+    if user is not None:
+        return user.get("role") == "admin"
     if not db.has_admin():
         return True
     role = str(app_config.get("PROXY_AUTH_DEFAULT_ROLE", "user") or "user").strip().lower()
@@ -212,11 +215,7 @@ def register_auth_middleware(
                 ]
                 is_admin = admin_group_name in user_groups
             elif user_db is not None:
-                existing_db_user = user_db.get_user_cached(username=username)
-                if existing_db_user:
-                    is_admin = existing_db_user.get("role") == "admin"
-                else:
-                    is_admin = _proxy_default_is_admin(user_db)
+                is_admin = _proxy_is_admin(user_db, user_db.get_user_cached(username=username))
 
             # Create or update session
             previous_username = session.get("user_id")
@@ -250,19 +249,24 @@ def register_auth_middleware(
                 )
 
                 if needs_db_user_sync:
-                    role = "admin" if is_admin else "user"
-                    db_user, _ = upsert_external_user(
-                        user_db,
-                        auth_source="proxy",
-                        username=username,
-                        role=role,
-                        collision_strategy="takeover",
-                        context="proxy_request",
-                    )
+                    # One step, so that two first sign-ins at once cannot both be the first admin.
+                    with user_db.transaction():
+                        if not admin_group_name:
+                            is_admin = _proxy_is_admin(user_db, user_db.get_user(username=username))
+                        role = "admin" if is_admin else "user"
+                        db_user, _ = upsert_external_user(
+                            user_db,
+                            auth_source="proxy",
+                            username=username,
+                            role=role,
+                            collision_strategy="takeover",
+                            context="proxy_request",
+                        )
                     if db_user is None:
                         _raise_runtime_error("Unexpected proxy user sync result: no user returned")
 
                     session["db_user_id"] = db_user["id"]
+                    session["is_admin"] = is_admin
 
             session.permanent = False
         except _OPERATIONAL_ERRORS:
