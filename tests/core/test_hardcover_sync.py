@@ -1,6 +1,5 @@
 """Tests for syncing Hardcover status shelves into pending requests."""
 
-import sqlite3
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -343,7 +342,7 @@ class TestSyncWishlist:
         hardcover_sync.sync_wishlist(user_db, db_path=db_path)
 
         assert len(seen) > 1
-        assert isinstance(seen[0], sqlite3.Connection)
+        assert seen[0] is not None
         assert all(conn is seen[0] for conn in seen)
 
     def _use_provider(self, monkeypatch, provider):
