@@ -9,6 +9,7 @@ import pytest
 
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.user_db import UserDB
+from tests.core import db_rows
 
 
 def test_iso_to_epoch_treats_naive_sqlite_timestamp_as_utc():
@@ -237,6 +238,38 @@ class TestQueries:
         assert latest[1]["final_status"] == "error"
         assert latest[501]["final_status"] == "complete"
         assert history.latest_by_request([]) == {}
+
+    def test_queued_since_counts_one_source_and_the_time_it_was_queued(self, history, user_db):
+        for task_id in ("mine", "early", "elsewhere"):
+            self._download(history, task_id)
+        db_rows.execute(
+            user_db.db_path,
+            "UPDATE download_history SET queued_at = '2026-01-01T00:00:00+00:00' "
+            "WHERE task_id = 'early'",
+        )
+        db_rows.execute(
+            user_db.db_path,
+            "UPDATE download_history SET source = 'slskd' WHERE task_id = 'elsewhere'",
+        )
+
+        queued = history.list_queued_since("2026-02-01T00:00:00+00:00", source="prowlarr")
+
+        assert [row["task_id"] for row in queued] == ["mine"]
+
+    def test_ended_since_goes_by_the_end_and_not_the_start(self, history, user_db):
+        for task_id in ("long", "over"):
+            self._download(history, task_id, status="error", message="failed")
+        db_rows.execute(
+            user_db.db_path, "UPDATE download_history SET queued_at = '2026-01-01T00:00:00+00:00'"
+        )
+        db_rows.execute(
+            user_db.db_path,
+            "UPDATE download_history SET terminal_at = queued_at WHERE task_id = 'over'",
+        )
+
+        ended = history.list_ended_since("2026-02-01T00:00:00+00:00")
+
+        assert [row["task_id"] for row in ended] == ["long"]
 
     def test_requested_books_name_the_book_and_not_the_release(self, user_db, history):
         user = user_db.create_user(username="alice")["id"]
