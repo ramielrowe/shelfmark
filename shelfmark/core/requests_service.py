@@ -138,28 +138,25 @@ def _validate_json_blob_size(field: str, payload: object) -> None:
         )
 
 
-def _find_duplicate_pending_request(
-    user_db: UserDB,
-    *,
-    user_id: int,
-    title: str,
-    author: str,
-    content_type: str,
-) -> dict[str, Any] | None:
-    pending_rows = user_db.list_requests(user_id=user_id, status=RequestStatus.PENDING)
-    for row in pending_rows:
-        row_book_data = row.get("book_data") or {}
-        if not isinstance(row_book_data, dict):
-            continue
+def _pending_request_keys(user_db: UserDB, *, user_id: int) -> set[tuple[str, str, str]]:
+    """Return the title, author and content type of each of the user's pending requests."""
+    keys: set[tuple[str, str, str]] = set()
+    for row in user_db.list_requests(user_id=user_id, status=RequestStatus.PENDING):
+        book_data = row.get("book_data") or {}
+        if isinstance(book_data, dict):
+            keys.add(
+                _request_key(book_data, row.get("content_type") or book_data.get("content_type"))
+            )
+    return keys
 
-        row_title = _normalize_match_text(row_book_data.get("title"))
-        row_author = _normalize_match_text(row_book_data.get("author"))
-        row_content_type = normalize_content_type(
-            row.get("content_type") or row_book_data.get("content_type")
-        )
-        if row_title == title and row_author == author and row_content_type == content_type:
-            return row
-    return None
+
+def _request_key(book_data: dict[str, Any], content_type: object) -> tuple[str, str, str]:
+    """What makes two pending requests of a user the same one."""
+    return (
+        _normalize_match_text(book_data.get("title")),
+        _normalize_match_text(book_data.get("author")),
+        normalize_content_type(content_type),
+    )
 
 
 def _now_timestamp() -> str:
@@ -385,14 +382,8 @@ def create_request(
                     code="max_pending_reached",
                 )
 
-        duplicate = _find_duplicate_pending_request(
-            user_db,
-            user_id=user_id,
-            title=_normalize_match_text(prepared_request["book_data"].get("title")),
-            author=_normalize_match_text(prepared_request["book_data"].get("author")),
-            content_type=prepared_request["content_type"],
-        )
-        if duplicate is not None:
+        key = _request_key(prepared_request["book_data"], prepared_request["content_type"])
+        if key in _pending_request_keys(user_db, user_id=user_id):
             msg = "Duplicate pending request exists for this title/author/content_type"
             raise RequestServiceError(
                 msg,
@@ -416,74 +407,55 @@ def create_requests(
         msg = "requests must contain at least one request"
         raise RequestServiceError(msg, status_code=400)
 
+    # Everything that needs no database first, because other writers wait for the block below.
     prepared_requests: list[dict[str, Any]] = []
-    pending_counts_by_user: dict[int, int] = {}
-    seen_request_keys: set[tuple[int, str, str, str]] = set()
+    keys: list[tuple[str, str, str]] = []
+    for request in requests:
+        if not isinstance(request, dict):
+            msg = "requests must contain objects"
+            raise RequestServiceError(msg, status_code=400)
+
+        prepared_request = _prepare_request_create(
+            user_id=int(request["user_id"]),
+            source_hint=request.get("source_hint"),
+            content_type=request.get("content_type"),
+            request_level=request.get("request_level"),
+            policy_mode=request.get("policy_mode"),
+            book_data=request.get("book_data"),
+            release_data=request.get("release_data"),
+            note=request.get("note"),
+        )
+        prepared_requests.append(prepared_request)
+        keys.append(_request_key(prepared_request["book_data"], prepared_request["content_type"]))
+
+    pending_counts: dict[int, int] = {}
+    pending_keys: dict[int, set[tuple[str, str, str]]] = {}
 
     # One step, so that another request cannot slip in after the checks.
     with user_db.transaction():
-        for request in requests:
-            if not isinstance(request, dict):
-                msg = "requests must contain objects"
-                raise RequestServiceError(msg, status_code=400)
-
+        for request, key in zip(requests, keys, strict=True):
             user_id = int(request["user_id"])
-            prepared_request = _prepare_request_create(
-                user_id=user_id,
-                source_hint=request.get("source_hint"),
-                content_type=request.get("content_type"),
-                request_level=request.get("request_level"),
-                policy_mode=request.get("policy_mode"),
-                book_data=request.get("book_data"),
-                release_data=request.get("release_data"),
-                note=request.get("note"),
-            )
-
-            request_key = (
-                user_id,
-                _normalize_match_text(prepared_request["book_data"].get("title")),
-                _normalize_match_text(prepared_request["book_data"].get("author")),
-                prepared_request["content_type"],
-            )
-            if request_key in seen_request_keys:
-                msg = "Duplicate pending request exists for this title/author/content_type"
-                raise RequestServiceError(
-                    msg,
-                    status_code=409,
-                    code="duplicate_pending_request",
-                )
-            seen_request_keys.add(request_key)
+            if user_id not in pending_keys:
+                pending_counts[user_id] = user_db.count_user_pending_requests(user_id)
+                pending_keys[user_id] = _pending_request_keys(user_db, user_id=user_id)
 
             max_pending_per_user = request.get("max_pending_per_user")
-            if max_pending_per_user is not None:
-                existing_pending = pending_counts_by_user.get(user_id)
-                if existing_pending is None:
-                    existing_pending = user_db.count_user_pending_requests(user_id)
-                if existing_pending >= max_pending_per_user:
-                    msg = "Maximum pending requests reached for this user"
-                    raise RequestServiceError(
-                        msg,
-                        status_code=409,
-                        code="max_pending_reached",
-                    )
-                pending_counts_by_user[user_id] = existing_pending + 1
-
-            duplicate = _find_duplicate_pending_request(
-                user_db,
-                user_id=user_id,
-                title=request_key[1],
-                author=request_key[2],
-                content_type=request_key[3],
-            )
-            if duplicate is not None:
+            if max_pending_per_user is not None and pending_counts[user_id] >= max_pending_per_user:
+                msg = "Maximum pending requests reached for this user"
+                raise RequestServiceError(
+                    msg,
+                    status_code=409,
+                    code="max_pending_reached",
+                )
+            if key in pending_keys[user_id]:
                 msg = "Duplicate pending request exists for this title/author/content_type"
                 raise RequestServiceError(
                     msg,
                     status_code=409,
                     code="duplicate_pending_request",
                 )
-
-            prepared_requests.append(prepared_request)
+            pending_counts[user_id] += 1
+            pending_keys[user_id].add(key)
 
         try:
             return user_db.create_requests(prepared_requests)
@@ -621,16 +593,10 @@ def reopen_request(
         # same book would both be worked.
         book_data = request_row.get("book_data") or {}
         if isinstance(book_data, dict):
-            duplicate = _find_duplicate_pending_request(
-                user_db,
-                user_id=request_row["user_id"],
-                title=_normalize_match_text(book_data.get("title")),
-                author=_normalize_match_text(book_data.get("author")),
-                content_type=normalize_content_type(
-                    request_row.get("content_type") or book_data.get("content_type")
-                ),
+            key = _request_key(
+                book_data, request_row.get("content_type") or book_data.get("content_type")
             )
-            if duplicate is not None:
+            if key in _pending_request_keys(user_db, user_id=request_row["user_id"]):
                 msg = "Duplicate pending request exists for this title/author/content_type"
                 raise RequestServiceError(msg, status_code=409, code="duplicate_pending_request")
 
