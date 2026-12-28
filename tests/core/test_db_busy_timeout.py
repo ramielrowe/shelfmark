@@ -6,6 +6,8 @@ from shelfmark.core.activity_view_state_service import ActivityViewStateService
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.user_db import UserDB
 
+pytestmark = pytest.mark.sqlite_only
+
 # SQLite's own default is 5000 ms. A start-up migration or a restart reconcile that meets a
 # writer for a few seconds should wait, not raise.
 _MIN_BUSY_TIMEOUT_MS = 15_000

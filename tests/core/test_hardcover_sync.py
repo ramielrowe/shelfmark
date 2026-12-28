@@ -1,16 +1,17 @@
 """Tests for syncing Hardcover status shelves into pending requests."""
 
-import sqlite3
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
 from shelfmark.core import hardcover_scheduler, hardcover_sync, library_index
+from shelfmark.core.request_helpers import now_utc_iso
 from shelfmark.core.search_deadline import SearchDeadline
 from shelfmark.core.user_db import UserDB
 from shelfmark.core.utils import transform_cover_url
 from shelfmark.metadata_providers import BookMetadata
+from tests.core import db_rows
 
 
 class _Config:
@@ -56,27 +57,22 @@ def _insert_history(
     request_id=None,
     terminal_at=None,
 ):
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute(
-            "INSERT INTO download_history "
-            "(task_id, source, title, author, final_status, content_type, request_id, "
-            "terminal_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
-            (
-                f"task-{title}-{final_status}-{request_id}",
-                "prowlarr",
-                title,
-                author,
-                final_status,
-                content_type,
-                request_id,
-                terminal_at,
-            ),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    db_rows.execute(
+        db_path,
+        "INSERT INTO download_history "
+        "(task_id, source, title, author, final_status, content_type, request_id, terminal_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            f"task-{title}-{final_status}-{request_id}",
+            "prowlarr",
+            title,
+            author,
+            final_status,
+            content_type,
+            request_id,
+            terminal_at or now_utc_iso(),
+        ),
+    )
 
 
 def _request(user_db, user_id, provider_id, content_type="audiobook", title="Some Book"):
@@ -346,7 +342,7 @@ class TestSyncWishlist:
         hardcover_sync.sync_wishlist(user_db, db_path=db_path)
 
         assert len(seen) > 1
-        assert isinstance(seen[0], sqlite3.Connection)
+        assert seen[0] is not None
         assert all(conn is seen[0] for conn in seen)
 
     def _use_provider(self, monkeypatch, provider):

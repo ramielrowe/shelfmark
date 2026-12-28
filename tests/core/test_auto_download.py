@@ -17,6 +17,7 @@ from shelfmark.core.search_deadline import SearchDeadline
 from shelfmark.core.user_db import UserDB
 from shelfmark.metadata_providers import BookMetadata
 from shelfmark.release_sources import Release, ReleaseProtocol
+from tests.core import db_rows
 from tests.core.fakes import FakeConfig
 
 AUDIOBOOK_FORMATS = {"m4b", "mp3"}
@@ -3270,10 +3271,9 @@ class TestRetryAfterCooldown:
 
     def test_a_history_read_that_fails_retries_nothing(self, user_db, tmp_path):
         row = self._request(user_db, self._user(user_db)["id"], provider_id="1", days_ago=400)
-        no_history_table = tmp_path / "empty.db"
-        sqlite3.connect(no_history_table).close()
+        no_history_table = str(tmp_path / "empty.db")
 
-        assert self._reopen(user_db, db_path=str(no_history_table)) == 0
+        assert self._reopen(user_db, db_path=no_history_table) == 0
         assert user_db.get_request(row["id"])["status"] == "fulfilled"
 
     def test_an_unstamped_failure_ages_from_when_it_was_created(self, user_db):
@@ -3791,11 +3791,11 @@ class TestSettleDeliveryStatesFromHistory:
         service.finalize_download(
             task_id=f"t{request_id}{status}", final_status=status, status_message=message
         )
-        with sqlite3.connect(user_db._db_path) as conn:
-            conn.execute(
-                "UPDATE download_history SET terminal_at = ? WHERE task_id = ?",
-                (ended, f"t{request_id}{status}"),
-            )
+        db_rows.execute(
+            user_db._db_path,
+            "UPDATE download_history SET terminal_at = ? WHERE task_id = ?",
+            (ended, f"t{request_id}{status}"),
+        )
 
     def _state(self, user_db, request_id):
         return user_db.get_request(request_id)["delivery_state"]
@@ -3918,14 +3918,14 @@ class TestHistoryOrder:
         suite._record(
             user_db, rid, "error", "Peer transfer failed", ended="2026-10-12T04:16:12+00:00"
         )
-        with sqlite3.connect(user_db._db_path) as conn:
-            conn.execute(
-                "UPDATE download_history SET queued_at = ? WHERE final_status = 'cancelled'",
-                ("2026-10-16T20:55:43+00:00",),
-            )
-            conn.execute(
-                "UPDATE download_history SET queued_at = ? WHERE final_status = 'error'",
-                ("2026-10-12T03:36:39+00:00",),
+        for status, queued_at in (
+            ("cancelled", "2026-10-16T20:55:43+00:00"),
+            ("error", "2026-10-12T03:36:39+00:00"),
+        ):
+            db_rows.execute(
+                user_db._db_path,
+                "UPDATE download_history SET queued_at = ? WHERE final_status = ?",
+                (queued_at, status),
             )
 
         assert (
