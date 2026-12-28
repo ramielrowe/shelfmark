@@ -223,9 +223,10 @@ def _resolve_destination_username(
         return ""
 
     try:
-        from shelfmark.core.user_db import open_user_db
+        from shelfmark.core.database import app_database
+        from shelfmark.core.user_db import UserDB
 
-        user = open_user_db().get_user(user_id=user_id)
+        user = UserDB(app_database()).get_user(user_id=user_id)
         if not user:
             return ""
         return str(user.get("username") or "").strip()
