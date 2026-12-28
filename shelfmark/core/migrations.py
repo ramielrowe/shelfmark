@@ -31,6 +31,13 @@ class Migration(NamedTuple):
 
 
 # In order, numbered from 2 without gaps. Never edit or remove one that has been released.
+#
+# Before adding the first one:
+# - Add or drop columns with ALTER TABLE. Do not drop or rebuild a table that others refer to:
+#   on SQLite that deletes their rows too, because foreign keys cannot be turned off inside a
+#   transaction.
+# - From version 2 on, version 1 no longer fills in what an older Shelfmark leaves out, such as
+#   the session_nonce of a user created while going back to one.
 MIGRATIONS: tuple[Migration, ...] = ()
 
 _CREATE_TABLES_SQL = """
@@ -139,6 +146,18 @@ CREATE TABLE IF NOT EXISTS rejected_request_hidden (
 
 def migrate(database: Database) -> None:
     """Bring ``database`` to the tables this version of the app uses."""
+    started: list[Migration] = []
+    try:
+        _migrate(database, started)
+    except DatabaseError as exc:
+        if not started:
+            raise
+        # Never DatabaseUnavailableError, for which start-up goes on without user accounts.
+        msg = f"Updating the database to version {started[-1].version} failed: {exc}"
+        raise DatabaseError(msg) from exc
+
+
+def _migrate(database: Database, started: list[Migration]) -> None:
     latest = MIGRATIONS[-1].version if MIGRATIONS else 1
     with database.write() as conn:
         conn.execute(
@@ -161,6 +180,7 @@ def migrate(database: Database) -> None:
             _record(conn, 1)
         for migration in MIGRATIONS:
             if migration.version > current:
+                started.append(migration)
                 logger.info(
                     "Updating the database to version %d: %s",
                     migration.version,
