@@ -48,6 +48,8 @@ browser = [
 dev = [
     "basedpyright>=1.40.2",
     "prek",
+    "psycopg-pool>=3.3.4",
+    "psycopg[binary]>=3.3.11",
     "pytest",
     "pytest-cov",
     "pytest-xdist>=3.8.0",
